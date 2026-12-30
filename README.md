@@ -1,7 +1,7 @@
 # Minecraft Bedrock Server Suite
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/4e0bc46f-a99d-45e8-9ea6-9fee207eb92d" alt="Panel Servidor de Bedrock Suite: consola en vivo, recursos y cómo invitar a tus amigos" width="900">
+  <img src="https://github.com/user-attachments/assets/00fa8da1-4718-486b-85ad-2a1abfebb149" alt="Panel Servidor de Bedrock Suite: consola en vivo, recursos y cómo invitar a tus amigos" width="900">
 </p>
 
 <p align="center">
@@ -25,8 +25,8 @@ La hice porque estaba cansado de echar a mis amigos del servidor cada vez que qu
 
 <table>
   <tr>
-    <td><img src="https://github.com/user-attachments/assets/ecb6589c-0fd1-4ae7-82b7-b17fd16a8695" alt="Pestaña Backups: historial de copias y carpeta donde se guardan"></td>
-    <td><img src="https://github.com/user-attachments/assets/7ebbc7ad-b317-45ce-8cc7-0e01813639b3" alt="Pestaña Jugadores: jugadores en línea, permisos y allowlist"></td>
+    <td><img src="https://github.com/user-attachments/assets/b7a8066a-96b9-45a7-92f7-78f8e0c922cc" alt="Pestaña Backups: historial de copias y carpeta donde se guardan"></td>
+    <td><img src="https://github.com/user-attachments/assets/69f8e82f-4452-40df-a87d-7a93f17a71de" alt="Pestaña Jugadores: jugadores en línea, permisos y allowlist"></td>
   </tr>
   <tr>
     <td align="center">Backups y la carpeta donde se guardan</td>

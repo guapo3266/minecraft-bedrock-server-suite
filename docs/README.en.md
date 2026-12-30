@@ -3,7 +3,7 @@
 [🇪🇸 Leer en español](../README.md)
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/9afdc24d-872c-4a74-96f3-7586b1ffa748" alt="Bedrock Suite Server panel: live console, resources and how to invite your friends" width="900">
+  <img src="https://github.com/user-attachments/assets/431236d2-0d9f-43a6-b399-6ee3c7022eae" alt="Bedrock Suite Server panel: live console, resources and how to invite your friends" width="900">
 </p>
 
 I built it because I got tired of kicking my friends out of the server every time I wanted a backup. Now the server stays open while the world is saved.
@@ -17,8 +17,8 @@ I built it because I got tired of kicking my friends out of the server every tim
 
 <table>
   <tr>
-    <td><img src="https://github.com/user-attachments/assets/3099b0f3-9f4f-46d2-bc4e-8194f422d487" alt="Backups tab: backup history and the folder where they are saved"></td>
-    <td><img src="https://github.com/user-attachments/assets/89f6acea-ef5e-4d52-872e-aa6e175ea97a" alt="Players tab: online players, permissions and allowlist"></td>
+    <td><img src="https://github.com/user-attachments/assets/264b0545-120f-48a3-8994-03f2cff2f8a5" alt="Backups tab: backup history and the folder where they are saved"></td>
+    <td><img src="https://github.com/user-attachments/assets/e69d8421-3343-49eb-a13f-9e1fd594aa5e" alt="Players tab: online players, permissions and allowlist"></td>
   </tr>
   <tr>
     <td align="center">Backups and where they are saved</td>
