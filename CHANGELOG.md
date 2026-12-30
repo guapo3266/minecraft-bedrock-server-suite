@@ -7,10 +7,103 @@ los informes de `docs/`, sin asignarle versiones retrospectivas.
 
 ## [Sin publicar]
 
+### Interfaz
+
+- Panel rediseñado: una sola superficie con líneas finas en lugar de tarjetas,
+  brillos y animaciones. Las secciones pasan de la barra inferior a la cabecera,
+  y una franja muestra en todas ellas si el servidor está en línea, quién juega y
+  cuándo fue el último backup.
+- Solo aparecen las acciones posibles y una destaca: Iniciar con el servidor
+  apagado, Crear backup con el servidor encendido.
+- Jugadores y Backups son tablas; en Backups, Verificar y Restaurar están en cada
+  fila. El idioma se cambia en **Más** y la respuesta del panel (ms) aparece al
+  pasar el cursor sobre el estado.
+- La foto de fondo y el vidrio se conservan: ahora el vidrio cubre todo el panel.
+  Sin foto, el fondo es liso y no se carga WebGL.
+- La consola ya no se queda en pausa sola al cargar la fuente o al cambiar el
+  ancho de la ventana: solo la pausa subir por el registro.
+- La GUI ya no usa Tailwind ni los componentes de React Bits; la hoja de estilos
+  pesa un tercio.
+- GUI más concisa: sin lemas ni subtítulos redundantes, con encabezados y menús
+  compactos. Se conservan las etiquetas de los campos, los estados, las ayudas
+  necesarias y las advertencias de acciones delicadas, tanto en español como en
+  inglés.
+
+### Corregido
+
+- Un addon que escribe en la consola mensajes como `TPS:20` ya no estropea el
+  backup con el servidor encendido. La línea se tomaba por un archivo del mundo:
+  el backup fallaba en cada intento o, si el mensaje salía cada pocos segundos,
+  no llegaba a hacerse. Ahora solo cuentan los archivos del mundo.
+- Cerrar con la X la ventana negra (la del panel o la de la consola) ya no apaga
+  Minecraft de golpe. Se le pide que guarde y se detenga, y el backup de cierre se
+  hace en segundo plano aunque la ventana ya no esté. También vale si la ventana
+  se cierra durante el backup de cierre.
+- Programar un reinicio diario a una hora que hoy ya pasó no reinicia el servidor
+  en el momento: empieza mañana.
+- Los backups de un servidor cuya carpeta empieza por `crash` (o contiene
+  `_crash`, `_CORRUPTO` o similar) vuelven a salir en la lista. Se confundían con
+  backups dañados: no se ofrecían para restaurar y se borraban a los pocos días.
+- Si la actualización de la suite se cancela porque otro programa de la carpeta
+  sigue abierto, el panel y Minecraft vuelven a abrirse. Antes se quedaban
+  cerrados aunque no se hubiera cambiado nada. Además espera unos segundos a que
+  ese programa termine antes de cancelar.
+- Un error al leer la salida del wrapper ya no hace creer a la GUI que el
+  servidor se detuvo. Antes cerraba la sesión aunque el proceso siguiera vivo,
+  y una actualización, una restauración o el watchdog podían actuar sobre un
+  servidor encendido. Ahora la sesión solo se cierra cuando el proceso termina
+  de verdad; si no se puede comprobar, sigue abierta y el registro lo avisa.
+- Un reinicio o una actualización que espera a que el servidor se detenga ya
+  no se cancela si, mientras espera, arranca otra sesión. Cada sesión del
+  wrapper tiene ahora sus propios avisos de "detenido" y "terminado", y los
+  eventos tardíos de una sesión anterior ya no cambian el estado de la nueva.
+- El reinicio diario programado ya no se solapa con un reinicio manual ni con
+  una actualización: si hay otra operación en curso, se omite ese día y queda
+  en el registro. Actualizar o revertir BDS durante un reinicio responde con un
+  aviso en vez de arrancar a la vez. Un fallo al lanzar la operación ya no deja
+  la GUI marcada como "en curso" para siempre.
+- La GUI ya no pierde un evento del servidor (por ejemplo, el resultado del
+  backup de cierre) si lo lee justo mientras el wrapper lo está escribiendo, ni
+  el evento siguiente a una escritura interrumpida.
+- El wrapper reintenta una vez un evento que no pudo escribir, la GUI descarta
+  los duplicados y avisa si se perdieron eventos, si el canal no se confirma
+  al arrancar o si falla su lectura (antes el lector moría en silencio). La
+  salud del canal queda registrada en `data/salud_canal_eventos.json`.
+
 ### Documentación y mantenimiento
 
 - Registro de la publicación de 2.2.2 (hash, procedencia y evidencia), con la
   prueba de la cadena comprometida antes y después.
+- Inventario de quién es dueño de cada estado del wrapper, con qué lock y qué
+  hecho acredita su fin (`docs/ARCHITECTURE.md`).
+- Los comandos al wrapper (detener, backup en caliente, consola por API y por
+  WebSocket, reinicio y paradas de las actualizaciones) pasan por un único
+  punto de escritura, `supervisor.send_to_wrapper`, en vez de seis copias. Sin
+  cambios de comportamiento.
+- Once reglas de mantenimiento que antes solo estaban escritas (capas del
+  backend, FastAPI fuera de los services, carpeta de backups, `pickle` en el
+  worker, recuperaciones bajo el mutex de la instalación, no lanzar el wrapper
+  dentro de ese mutex, la espera de parada, la convención de monkeypatch, el
+  singleton `manager`, la lectura de `server.properties` y los reemplazos del
+  actualizador) ahora las comprueba la suite
+  (`tests/test_reglas_estructurales.py`).
+- El arranque del wrapper (tomar la instalación, lanzar BDS y su Job Object)
+  y la espera al worker de backup al cerrar viven en funciones con pruebas de
+  comportamiento; antes su orden se
+  comprobaba buscando posiciones de texto. Igual con el fin de ciclo del
+  worker de backups. Sin cambios de comportamiento.
+- Los textos de consola que la GUI interpreta (BDS detenido, inicio y éxito de
+  la compresión, fin de ciclo) se definen una sola vez en `console_lang.py`;
+  antes estaban escritos en dos archivos que debían coincidir a mano. El texto
+  que se ve en la consola no cambia.
+- La suite comprueba sola que no cambió nada de la instalación real (datos,
+  mundos, configuración y carpeta de backups) y que ningún test empaqueta los
+  packs reales; antes eran pasos manuales.
+- El README es más corto: descarga, primeros pasos y dudas frecuentes. El
+  detalle pasó a `docs/GUIA_DE_USO.md` y `docs/DESARROLLO.md`, y el texto en
+  inglés, a `docs/README.en.md`.
+- Los informes de revisiones anteriores están en `docs/historial/`, y
+  `docs/README.md` es el índice de la documentación.
 
 ## [2.2.2] - 2026-10-22
 

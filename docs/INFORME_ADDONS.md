@@ -45,7 +45,7 @@ Cada diagnóstico del payload incluye `source` (F1…F5 o `BDS-howto`) y `determ
 | `addon_inventory_cli.py` | CLI: salida legible, `--json` y catálogo de códigos (`--codes`) |
 | `gui_backend/services/addons.py` | Delegación fina en el analizador (la GUI no reimplementa validaciones) |
 | `gui_backend/routers/addons.py` | `GET /api/addons` (solo lectura, en threadpool) |
-| `gui_frontend/src/components/AddonsSidebar.jsx` | Pestaña "Addons": inventario, filtros, detalles y diagnósticos |
+| `gui_frontend/src/components/AddonsPanel.jsx` | Pestaña "Addons": inventario, filtros, detalles y diagnósticos |
 | `gui_frontend/src/addonsLogic.js` | Espejo en JS del filtro de vista (`filter_payload`) + conteos |
 | `tests/test_addon_inventory.py` | Analizador sobre instalaciones temporales, con regresiones de esquema, filtros y dependencias por mundo |
 | `tests/test_addon_inventory_pbt.py` | Propiedades (Hypothesis): JSON tolerante, robustez, determinismo |
@@ -262,7 +262,7 @@ instalación completa, aunque se filtren la vista o los diagnósticos (uso en CI
   `kind` no válido o un mundo desconocido devuelven `400` con el motivo. El
   escaneo corre en el threadpool (`run_in_threadpool`) para no congelar el
   WebSocket ni el bucle de métricas.
-* La pestaña **Addons** (`SidebarTabs` → `AddonsSidebar`) muestra: estado del
+* La pestaña **Addons** (`ManagementPanels` → `AddonsPanel`) muestra: estado del
   inventario (completo/parcial con motivos), contadores por gravedad, filtros por
   mundo y tipo, lista de packs agrupada por ámbito con detalle expandible
   (UUID, formato, motor mínimo, módulos, dependencias de packs con su estado de

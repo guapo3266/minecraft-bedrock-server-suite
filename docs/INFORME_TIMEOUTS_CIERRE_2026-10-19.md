@@ -15,7 +15,7 @@ flujo real y **confirmó ambas**.
 
 - Quién espera: el `finally` de `server_wrapper.py` (`current_worker.join(...)`),
   tras la muerte de BDS y antes del backup final.
-- Intención original (`DOCUMENTACION_ARQUITECTURA_V5.md` §3): 135 = 120 s del
+- Intención original (`historial/DOCUMENTACION_ARQUITECTURA_V5.md` §3): 135 = 120 s del
   worker + 15 s de margen, para que **el worker se mate a sí mismo primero**
   (CASO A de `execute_backup_worker`) y el cierre maestro quede como red de
   seguridad. Si ambos actuaban a la vez, dos rutas mataban el mismo proceso y

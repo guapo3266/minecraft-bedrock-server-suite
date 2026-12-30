@@ -3,6 +3,10 @@
 **Fecha:** 2026-08-12
 **Alcance:** `console_lang.py` (nuevo), `server_wrapper.py`, `server_gui_server.py`, `auto_backup.py`, `backup_worker.py`, `gui_frontend/src/App.jsx`, `tests/test_console_lang_pbt.py` (nuevo)
 **Estado:** VERIFICADO (130 tests + prueba real Playwright ES→EN→ES)
+**Actualización 2026-10-30:** los marcadores que la GUI interpreta (BDS detenido,
+inicio y éxito de la compresión, fin de ciclo) viven una sola vez en
+`console_lang.MARCA_*`; el wrapper los imprime con `texto_marca` y la GUI los
+busca con `contiene_marca`. Ya no hay que mantener dos copias del texto.
 
 ---
 

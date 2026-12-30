@@ -88,12 +88,24 @@ llegue cualquier línea de jugador/versión de stdout.
 2. *(futura)* Verificación de estabilidad en producción.
 3. *(futura)* Deprecación: eliminar los marcadores de estado del wrapper y
    el parseo de la GUI; los prints quedan solo como texto humano. Requiere
-   actualizar `test_review_hallazgos.py` (marcadores) y
+   actualizar `test_supervisor_markers.py` (marcadores) y
    `INFORME_CONSOLA_BILINGUE_ES_EN.md` en el MISMO commit.
 
 Criterio sugerido para fase 3: varias semanas de operación real con los
 eventos como fuente autoritativa sin incidentes (verificar en
 `data/wrapper_events/` que cada boot empieza con `wrapper_started`).
+
+**Evidencia acumulada (2026-10-30).** Los `.ndjson` y los logs del historial
+rotan a los 7 días, y con ellos se perdía la evidencia. Desde esta fecha la
+GUI suma la salud del canal de cada sesión en `data/salud_canal_eventos.json`
+(dato de la instalación, no se sincroniza): `desde`, `sesiones`,
+`confirmadas`, `sin_confirmar` (sesión viva sin `wrapper_started` tras
+`config.EVENTS_START_WARN_SEC`), `eventos_perdidos` (saltos de `seq`),
+`duplicados_descartados`, `errores_lectura` y los últimos 20 `incidentes`
+con fecha. El criterio se cumple con varias semanas desde `desde`, con
+sesiones reales y `sin_confirmar`, `eventos_perdidos` y `errores_lectura`
+en 0. Los textos de los marcadores ya no están duplicados
+(`console_lang.MARCA_*`), así que la fase 3 ya solo retira código.
 
 ## 6. Verificación
 

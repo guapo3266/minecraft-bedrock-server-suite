@@ -111,7 +111,8 @@ no se vio afectada.
 
 ## Validación
 
-- `tests/test_revision_2026-10-21.py` reúne 79 regresiones. Ejecutan el código
+- `tests/test_revision_2026-10-21.py` reúne 79 regresiones (desde el 2026-12-29
+  están repartidas por tema, con el mismo nombre). Ejecutan el código
   real sobre instalaciones en `tmp_path`: subprocesos con la tubería cerrada
   (M4), un proceso que retiene `gui.log` (M5), los `.bat` en carpetas temporales
   con un runtime auxiliar enlazado (M6, L18, L20), `icacls` para la carpeta

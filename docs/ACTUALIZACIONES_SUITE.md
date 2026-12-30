@@ -349,6 +349,13 @@ parten de 2.2.1: la de 2.2.0 a 2.2.1 todavía la hace el auxiliar de 2.2.0. Lo
 que vive en la GUI (archivar `recovery/` con `gui.log` abierto) y en
 `Recuperar_suite.bat` (diario terminado) rige en cuanto 2.2.1 está instalada.
 
+La corrección del 29 de diciembre de 2026 (volver a abrir la GUI y Minecraft
+cuando la actualización se cancela porque quedan procesos de la instalación, tras
+esperarlos `OTHER_PROCESSES_WAIT_SEC`) aún no está publicada: regirá en las
+actualizaciones que partan de la versión que la incluya. Hasta 2.2.2, si aparece
+«Quedan procesos de esta instalación; no se reemplazó código», cerrar ese programa
+y abrir `iniciar_gui.bat`; no se cambió ningún archivo.
+
 Desde 2.2.0 quedan dos casos que la propia 2.2.0 no resuelve:
 
 - **La actualización falla al prepararse con un error de acceso a
