@@ -46,10 +46,13 @@ se publicó el 22 de octubre de 2026: su etiqueta pública identifica `95cbb9b`
 y la local de TESTTEST `cc9846a`. La
 [Release v2.2.2](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.2.2)
 se publicó el 22 de octubre de 2026: su etiqueta pública identifica `caa2b45`
-y la local de TESTTEST `2e30a80`. No mover ninguna etiqueta publicada para
+y la local de TESTTEST `2e30a80`. La
+[Release v2.3.0](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.3.0)
+se publicó el 29 de diciembre de 2026: su etiqueta pública identifica `ebbdfcb`
+y la local de TESTTEST `8484d3e`. No mover ninguna etiqueta publicada para
 incluir commits posteriores de documentación o CI. Estos commits pueden
-conservar la versión 2.2.2 mientras no se prepare otro paquete; la siguiente
-corrección distribuible partiría de 2.2.3.
+conservar la versión 2.3.0 mientras no se prepare otro paquete; la siguiente
+corrección distribuible partiría de 2.3.1.
 
 ## Preparar una entrega local
 

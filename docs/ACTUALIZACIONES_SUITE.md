@@ -19,6 +19,49 @@ Se recomienda una ruta corta, por ejemplo `C:\BedrockSuite`. Si Windows rechaza
 las rutas largas del staging o del auxiliar, la preparación se cancela antes de
 reemplazar el programa; extraer la instalación en una ruta corta permite repetirla.
 
+## Entrega 2.3.0 publicada
+
+La [Release v2.3.0](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.3.0)
+se publicó el **29 de diciembre de 2026** como estable y Latest: panel
+rediseñado, mundo guardado y backup de cierre al cerrar la ventana con la X, y
+backups en caliente que no se estropean con addons que escriben en la consola.
+El ZIP incluye CPython **3.13.16**, ocupa **16 500 054 bytes** y contiene 760
+archivos: los 759 que inventaría su manifiesto más el propio
+`suite_release_manifest.json`. El manifiesto identifica el commit público
+`ebbdfcbeaaf56c3f0c3fc9b7e45e5c75cb7f5901` (etiqueta `v2.3.0`; en TESTTEST apunta
+a `8484d3e`). Su SHA-256 es:
+
+```text
+c9a8302d7ba0c1c7e7391d2581dcde231bdf784164337b209de49e32ea2b9255
+```
+
+Evidencia del 29 de diciembre:
+
+- Se construyó desde un checkout limpio (`dirty: false`) con pip 26.2.2. El
+  código coincide con el commit. Las dependencias son las de 2.2.2 (sin avisos en
+  OSV ese día); en `runtime/` solo cambian los lanzadores `bin/*.exe` y sus
+  `RECORD`, por la hora de construcción que pip guarda dentro.
+- `tools/verify_release.py` sobre ese ZIP: actualización, migración desde scripts
+  y rollback, con los seis testigos intactos y sin ejecutar BDS.
+- **Actualización real 2.2.2 → 2.3.0** con la GUI, el wrapper y el auxiliar del ZIP
+  publicado de 2.2.2, sin modificarlos, y un `bedrock_server.exe` falso
+  encendido: primero con GitHub simulado y, ya publicada, descargando la Release
+  de GitHub (26 s). Cerró el servidor, hizo el backup de cierre, dejó los 759
+  archivos iguales al manifiesto, retiró los obsoletos, volvió a encender el
+  servidor y conservó los diez archivos de datos.
+- Instalación nueva: `iniciar_gui.bat` del ZIP, con solo Windows en el PATH y una
+  ruta con espacios y `ñ`, abre el panel y el asistente.
+- Tests sin e2e: 1415 en TESTTEST y 1413 en el perfil público (2 omitidos);
+  174 tests frontend, lint y build.
+- Los assets publicados se descargaron de GitHub y sus bytes coincidieron con los
+  del ZIP probado y con el digest de la API.
+
+No verificado: nada de esta entrega se probó con el BDS real de Mojang.
+
+CPython 3.13.17 y 3.13.18 ya existían: la 3.13.17 solo cambia el pip de
+`ensurepip`, que el ZIP no incluye, y la 3.13.18 no publica el paquete
+`embed-amd64` para Windows.
+
 ## Entrega 2.2.2 publicada
 
 La [Release v2.2.2](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.2.2)

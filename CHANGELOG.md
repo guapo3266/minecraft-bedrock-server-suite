@@ -7,7 +7,15 @@ los informes de `docs/`, sin asignarle versiones retrospectivas.
 
 ## [Sin publicar]
 
+### Documentación y mantenimiento
+
+- Registro de la publicación de 2.3.0 (hash, procedencia y evidencia).
+
 ## [2.3.0] - 2026-12-29
+
+[Publicada el 29 de diciembre de 2026](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.3.0)
+con ZIP Windows x64 y checksum. Procedencia, hash y alcance de la validación
+en [ACTUALIZACIONES_SUITE.md](docs/ACTUALIZACIONES_SUITE.md).
 
 Panel rediseñado, cierre seguro al pulsar la X de la ventana negra y backups más
 fiables con addons. Se instala desde **Más acciones → Actualizar la suite**
