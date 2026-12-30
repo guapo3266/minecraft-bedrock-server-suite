@@ -3,7 +3,7 @@
 [🇪🇸 Leer en español](../README.md)
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/431236d2-0d9f-43a6-b399-6ee3c7022eae" alt="Bedrock Suite Server panel: live console, resources and how to invite your friends" width="900">
+  <img src="https://github.com/user-attachments/assets/071a102b-9fa7-4ae0-9b4f-f4fea86b38f7" alt="Bedrock Suite Server panel: live console, resources and how to invite your friends" width="900">
 </p>
 
 I built it because I got tired of kicking my friends out of the server every time I wanted a backup. Now the server stays open while the world is saved.

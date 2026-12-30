@@ -1,7 +1,7 @@
 # Minecraft Bedrock Server Suite
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/00fa8da1-4718-486b-85ad-2a1abfebb149" alt="Panel Servidor de Bedrock Suite: consola en vivo, recursos y cómo invitar a tus amigos" width="900">
+  <img src="https://github.com/user-attachments/assets/0b95b294-0a42-495b-8368-3d7b7717d356" alt="Panel Servidor de Bedrock Suite: consola en vivo, recursos y cómo invitar a tus amigos" width="900">
 </p>
 
 <p align="center">
