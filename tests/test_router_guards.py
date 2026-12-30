@@ -10,10 +10,16 @@ puede intentar CSRF contra 127.0.0.1; de ahí el doble control
 (`security._ensure_local` + `security._check_origin`).
 """
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 import server_gui_server as sgs
+import auto_backup
+import server_gui_server as gui
+from gui_backend.services import schedule_config
+from gui_backend.state import manager
 
 # Plantilla de ruta (la del app) -> URL concreta para sondear.
 _POST_PROBES = {
@@ -113,3 +119,46 @@ def test_get_api_rechaza_cliente_no_local(path):
     client = TestClient(sgs.app, client=_FUERA_DE_API, raise_server_exceptions=False)
     r = client.get(path)
     assert r.status_code == 403, (path, r.status_code, r.text[:200])
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L9-L10. Endpoints
+# ═══════════════════════════════════════════════════════════════════════
+def _arbol(base, archivos):
+    for rel, data in archivos.items():
+        path = Path(base) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    base = tmp_path / "inst" / "Srv"
+    _arbol(base, {"worlds/W/level.dat": b"L", "server.properties": b"level-name=W\n"})
+    monkeypatch.setattr(auto_backup, "BASE_DIR", str(base))
+    for attr, valor in (("is_running", False), ("wrapper_process", None), ("backup_in_progress", False),
+                        ("update_in_progress", False), ("suite_update_in_progress", False)):
+        monkeypatch.setattr(manager, attr, valor)
+    client = TestClient(gui.app, client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    return client, base
+
+
+@pytest.mark.parametrize("ruta,cuerpo", [
+    ("/api/restore", "[1]"), ("/api/restore", '"x"'), ("/api/restore", "5"),
+    ("/api/server_properties", "[1]"), ("/api/server_properties", '"x"'),
+    ("/api/schedule", "[]"), ("/api/schedule", "0"),
+    ("/api/schedule", '{"backup_interval_min": Infinity}'),
+    ("/api/schedule", '{"backup_interval_min": 1e400}'),
+])
+def test_l9_cuerpos_json_que_no_son_un_objeto_dan_400(api, monkeypatch, tmp_path, ruta, cuerpo):
+    client, _base = api
+    destino = tmp_path / "schedule_config.json"
+    monkeypatch.setattr(schedule_config, "SCHEDULE_PATH", str(destino))
+
+    r = client.post(ruta, content=cuerpo, headers={"Content-Type": "application/json"})
+
+    assert r.status_code == 400, r.text
+    assert not destino.exists()  # "[]" o "0" ya no se guardan como un objeto vacio

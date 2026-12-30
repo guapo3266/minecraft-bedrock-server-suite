@@ -26,6 +26,7 @@ import json
 import os
 
 import pytest
+from fastapi import WebSocketDisconnect
 
 from gui_backend.routers.websocket import websocket_endpoint
 from gui_backend.state import manager
@@ -43,7 +44,8 @@ class _WsFalso:
     accept/close/send_json/receive_text asincronos."""
 
     def __init__(self, host="127.0.0.1", origin=None, host_hdr="127.0.0.1:8000",
-                 url=None, query=None, entrantes=(), fallir_init=False):
+                 url=None, query=None, entrantes=(), fallir_init=False,
+                 desconectar_limpio=False, fallir_send_tipos=()):
         class _Cliente:  # noqa: E306
             pass
         c = _Cliente()
@@ -61,6 +63,8 @@ class _WsFalso:
         self.accepted = False
         self.closed_code = None
         self._fallir_init = fallir_init
+        self._desconectar_limpio = desconectar_limpio
+        self._fallir_send_tipos = set(fallir_send_tipos)
 
     async def accept(self):
         self.accepted = True
@@ -71,10 +75,14 @@ class _WsFalso:
     async def send_json(self, payload):
         if self._fallir_init and not self.enviados:
             raise RuntimeError("conexion muerta durante el envio del init")
+        if payload.get("type") in self._fallir_send_tipos:
+            raise RuntimeError(f"socket muerto enviando {payload.get('type')}")
         self.enviados.append(payload)
 
     async def receive_text(self):
         if not self._entrantes:
+            if self._desconectar_limpio:
+                raise WebSocketDisconnect(code=1000)
             raise RuntimeError("cliente desconectado")
         return self._entrantes.pop(0)
 
@@ -280,6 +288,85 @@ def test_ws_muerte_durante_init_sale_del_registro():
         assert error is not None and "envio del init" in str(error)
     finally:
         manager.active_websockets.discard(ws)
+
+
+def test_ws_disconnect_sale_limpio_y_limpia_registro():
+    """Un cierre normal 1000 (WebSocketDisconnect) sale limpio del endpoint
+    sin propagar excepcion y saca el socket de manager.active_websockets."""
+    ws = _WsFalso(desconectar_limpio=True)
+    asyncio.run(websocket_endpoint(ws))
+    assert ws.accepted is True
+    assert ws.enviados and ws.enviados[0]["type"] == "init"
+    assert ws not in manager.active_websockets
+    assert len(manager.active_websockets) == 0
+
+
+def test_ws_disconnect_durante_init_sale_limpio_y_limpia_registro():
+    """Una desconexion limpia (WebSocketDisconnect) durante el envio del init
+    no propaga excepcion y saca el socket de manager.active_websockets."""
+    class _WsDisconnectInit(_WsFalso):
+        async def send_json(self, payload):
+            if payload.get("type") == "init":
+                raise WebSocketDisconnect(code=1000)
+            await super().send_json(payload)
+
+    ws = _WsDisconnectInit()
+    asyncio.run(websocket_endpoint(ws))
+    assert ws.accepted is True
+    assert ws not in manager.active_websockets
+    assert len(manager.active_websockets) == 0
+
+
+def test_ws_payloads_no_objeto_y_command_no_str_se_ignoran(monkeypatch):
+    """Payloads JSON no-objeto y command no-str se ignoran sin romper la sesion."""
+    escrituras = []
+    proc_falso = type("P", (), {})()
+    proc_falso.stdin = type("S", (), {})()
+    proc_falso.stdin.write = lambda b: escrituras.append(b)
+    proc_falso.stdin.flush = lambda: None
+    proc_falso.poll = lambda: None
+    monkeypatch.setattr(manager, "wrapper_process", proc_falso)
+    monkeypatch.setattr(manager, "is_running", True)
+    monkeypatch.setattr(manager, "suite_update_in_progress", False)
+
+    ws = _WsFalso(
+        entrantes=[
+            "[]",
+            "null",
+            "123",
+            json.dumps({"type": "command", "command": None}),
+            json.dumps({"type": "command", "command": 123}),
+            json.dumps({"command": 123}),
+            json.dumps({"type": "ping"}),
+        ],
+        desconectar_limpio=True,
+    )
+    asyncio.run(websocket_endpoint(ws))
+    assert escrituras == []
+    assert [m for m in ws.enviados if m.get("type") == "pong"] == [{"type": "pong"}]
+    assert ws not in manager.active_websockets
+
+
+@pytest.mark.parametrize("tipo_fallo, entrantes, suite_updating", [
+    ("pong", [json.dumps({"type": "ping"}), json.dumps({"type": "ping"})], False),
+    ("error", [json.dumps({"type": "command", "command": "say hi"}), json.dumps({"type": "ping"})], True),
+])
+def test_ws_fallo_transporte_en_send_termina_y_limpia_registro(
+    monkeypatch, tipo_fallo, entrantes, suite_updating
+):
+    """Un fallo de transporte al enviar pong o error debe propagar al finally
+    en vez de tragarse en silencio: sale del bucle y limpia active_websockets."""
+    monkeypatch.setattr(manager, "suite_update_in_progress", suite_updating)
+    ws = _WsFalso(
+        entrantes=entrantes,
+        desconectar_limpio=True,
+        fallir_send_tipos=(tipo_fallo,),
+    )
+    with pytest.raises(RuntimeError, match=f"socket muerto enviando {tipo_fallo}"):
+        asyncio.run(websocket_endpoint(ws))
+    assert ws not in manager.active_websockets
+    assert len(manager.active_websockets) == 0
+    assert [m for m in ws.enviados if m.get("type") == "pong"] == []
 
 
 # ── 5) idioma ─────────────────────────────────────────────────────────

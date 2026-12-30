@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from hypothesis import given, strategies as st, settings, example, assume, HealthCheck
 import server_wrapper as sw
 import auto_backup as ab
+import wrapper_console
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -635,3 +636,41 @@ def test_zip_shared_module_identity():
 if __name__ == "__main__":
     import pytest
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-20 · 6. save query con comas en el nombre del mundo
+# ═══════════════════════════════════════════════════════════════════════
+def test_save_query_con_coma_en_el_nombre_del_mundo():
+    linea = "Mi mundo, el mejor/db/000005.ldb:1234, Mi mundo, el mejor/level.dat:2048"
+
+    assert wrapper_console.parse_save_query_files(linea) == [
+        ("Mi mundo, el mejor/db/000005.ldb", 1234),
+        ("Mi mundo, el mejor/level.dat", 2048),
+    ]
+
+
+_segmento = st.text(
+    alphabet=st.characters(blacklist_categories=("Zs", "Zl", "Zp", "Cc", "Cs"),
+                           blacklist_characters=":,\r\n/\\<"),
+    min_size=1, max_size=12,
+)
+
+
+@st.composite
+def _linea_con_comas_en_el_mundo(draw):
+    mundo = ", ".join(draw(st.lists(_segmento, min_size=1, max_size=3)))
+    pares = draw(st.lists(
+        st.tuples(st.lists(_segmento, min_size=1, max_size=3).map("/".join),
+                  st.integers(min_value=0, max_value=2**31 - 1)),
+        min_size=1, max_size=8,
+    ))
+    entradas = [(f"{mundo}/{rel}", n) for rel, n in pares]
+    return ", ".join(f"{p}:{n}" for p, n in entradas), entradas
+
+
+@given(_linea_con_comas_en_el_mundo())
+@settings(max_examples=200)
+def test_save_query_roundtrip_con_comas_en_el_mundo(data):
+    linea, esperado = data
+    assert wrapper_console.parse_save_query_files(linea) == esperado

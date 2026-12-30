@@ -22,7 +22,7 @@ import os
 import auto_backup
 import windows_process_guard as wpg
 
-from console_lang import L, proteger_salida_consola
+from console_lang import L, MARCA_BDS_DETENIDO, proteger_salida_consola, texto_marca
 
 # Superficie publica de facto: tests y gui_backend importan desde aqui.
 # No eliminar estos re-exports al reorganizar el wrapper.
@@ -36,6 +36,7 @@ from wrapper_console import (
     _RE_PLAYERS_LIST,
     _RE_VERSION,
     _strip_log_prefix,
+    is_world_listing,
     parse_save_query_files,
 )
 from wrapper_events import (
@@ -235,6 +236,11 @@ def read_stdout():
 
             # --- Parsear líneas de respuesta de 'save query' (Archivos y truncado de bytes) ---
             parsed_files = parse_save_query_files(clean_line) if not is_chat else []
+            # Solo cuenta el listado del mundo: una linea de un addon tipo
+            # "TPS:20" no es un archivo ni renueva la espera de silencio.
+            if parsed_files and wstate.save_query_ready_seen and not is_world_listing(
+                    parsed_files, os.path.basename(auto_backup.get_world_dir())):
+                parsed_files = []
 
             if save_ready_in_line or parsed_files or wstate.save_query_ready_seen:
                 with wstate.state_lock:
@@ -514,6 +520,73 @@ def execute_final_backup(trigger="cierre"):
     finally:
         _emit_event("final_backup_finished", success=bool(result), zip=result or None)
 
+def _esperar_backup_final(final_thread):
+    """Espera al hilo de execute_final_backup con tope segun el mundo."""
+    # Timeout proporcional al tamano del mundo (H1-2026-09-25): con el
+    # fijo de FINAL_BACKUP_TIMEOUT_SEC, un mundo grande perdia su
+    # backup de cierre (el hilo daemon moria con el proceso al salir).
+    estimado = auto_backup.estimate_backup_total_bytes()
+    final_timeout = wstate.scaled_backup_timeout_sec(estimado, wstate.FINAL_BACKUP_TIMEOUT_SEC)
+    try:
+        final_thread.join(timeout=final_timeout)
+    except KeyboardInterrupt:
+        print(L("[Wrapper] Interrupción por teclado durante backup final.", "[Wrapper] Keyboard interrupt during final backup."))
+
+    if final_thread.is_alive():
+        print(L(f"[Wrapper] [WARN] Backup de cierre excedio los {final_timeout}s y quedo incompleto (se descarta; el .tmp se limpia solo). Finalizando proceso.", f"[Wrapper] [WARN] Shutdown backup exceeded {final_timeout}s and is incomplete (discarded; the .tmp is cleaned up automatically). Terminating."))
+
+
+# ═══════════════════════════════════════════════════════════════
+# Cierre de la ventana con la X
+# ═══════════════════════════════════════════════════════════════
+ARG_TERMINAR_CIERRE = "--terminar-cierre"
+
+
+def _al_cerrar_la_ventana(bds_job):
+    """La X de la ventana: guarda el mundo y deja el backup a otro proceso.
+
+    Antes Windows mataba a la vez el wrapper y BDS: sin guardar y sin backup de
+    cierre (2026-12-29). Este proceso tiene unos 5 s; el relevo se lanza primero
+    porque sigue vivo pase lo que pase despues. Vale tambien si ya se habia
+    pedido "stop" y la ventana se cierra durante el backup final.
+    """
+    bds = wstate.server_process
+    try:
+        wpg.spawn_with_handles(
+            [sys.executable, "-u", os.path.join(wstate.BASE_DIR, "server_wrapper.py"),
+             ARG_TERMINAR_CIERRE, str(int(bds._handle)), str(int(bds_job))],
+            [bds._handle, bds_job], cwd=wstate.BASE_DIR)
+    except Exception as e:
+        print(L(f"[Wrapper] No se pudo preparar el backup de cierre: {e}", f"[Wrapper] Could not prepare the shutdown backup: {e}"))
+    initiate_shutdown(L("ventana cerrada", "window closed"))
+    try:
+        bds.wait(timeout=wstate.WINDOW_CLOSE_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        pass  # el relevo tiene su Job Object: BDS sigue guardando
+
+
+def terminar_cierre(bds_handle, bds_job):
+    """El relevo de _al_cerrar_la_ventana: espera a BDS y hace el backup de cierre.
+
+    Retiene el mutex del wrapper mientras trabaja: nadie puede arrancar otro
+    servidor ni restaurar sobre el mundo que se esta copiando. Devuelve el
+    codigo de salida.
+    """
+    wrapper_mutex = wpg.NamedMutex(wpg.wrapper_mutex_name(wstate.BASE_DIR))
+    try:
+        # El wrapper lo retiene hasta morir. Si otro se adelanto, su mundo ya
+        # no es el del cierre: ese arranque hace su propio backup inicial.
+        if not wrapper_mutex.acquire(timeout_ms=30000):
+            return 1
+        wpg.wait_process_or_kill_job(bds_handle, bds_job, wstate.BDS_STOP_TIMEOUT_SEC)
+        final_thread = threading.Thread(target=execute_final_backup, daemon=True)
+        final_thread.start()
+        _esperar_backup_final(final_thread)
+        return 0
+    finally:
+        wrapper_mutex.close()
+
+
 def should_run_initial_backup():
     """Lee backup-inicio de server.properties (default: True).
 
@@ -529,14 +602,15 @@ def should_run_initial_backup():
         return True
     return val.lower() not in ("false", "0", "no", "off")
 
-# ═══════════════════════════════════════════════════════════════
-# PUNTO DE ENTRADA PRINCIPAL
-# ═══════════════════════════════════════════════════════════════
-if __name__ == "__main__":
-    # Primero: si la GUI (unico lector de esta tuberia) muere, ningun print
-    # puede interrumpir backups, el "save resume" ni el backup de cierre.
-    proteger_salida_consola()
-    wrapper_mutex = wpg.NamedMutex(wpg.wrapper_mutex_name(wstate.BASE_DIR))
+
+def _tomar_la_instalacion(wrapper_mutex):
+    """Guard de arranque, en este orden: mutex propio y recuperacion.
+
+    Devuelve False (con el mutex ya cerrado) si hay que abortar: otra
+    instancia del wrapper o la instalacion ocupada por otro proceso. El
+    llamador sale con codigo 1. Extraido del __main__ (2026-10-30) para
+    probar el orden por comportamiento y no por posiciones de texto.
+    """
     # Guard de instancia por ADQUISICION, nunca por existencia. El wrapper
     # retiene el mutex desde aqui hasta morir; una sonda ajena (p. ej. el loop
     # de metricas de otra GUI) solo abre el handle un instante sin retenerlo,
@@ -548,9 +622,8 @@ if __name__ == "__main__":
         print(L("[Wrapper] [ERROR] Ya hay una instancia del wrapper en ejecución para este servidor. Abortando.",
                 "[Wrapper] [ERROR] An instance of the wrapper is already running for this server. Aborting."))
         wrapper_mutex.close()
-        sys.exit(1)
+        return False
 
-    bds_job = None
     print("=========================================================")
     print(L("  INICIANDO SERVIDOR CON WRAPPER", "  STARTING SERVER WITH WRAPPER"))
     print("=========================================================")
@@ -570,6 +643,130 @@ if __name__ == "__main__":
     except wpg.InstallationBusy as e:
         print(L(f"[Wrapper] [ERROR] {e} Abortando.", f"[Wrapper] [ERROR] {e} Aborting."))
         wrapper_mutex.close()
+        return False
+    return True
+
+
+def _lanzar_bds(wrapper_mutex):
+    """Lanza BDS con su Job Object y anuncia `bds_launched`. Devuelve (ok, job).
+
+    Con ok=False (mutex ya cerrado, BDS terminado si llego a arrancar) el
+    llamador sale con codigo 1. `bds_launched` solo se emite con el Job Object
+    configurado, y antes de que el __main__ arranque read_stdin: desde ahi se
+    entrega el 'stop' encolado. Extraido del __main__ (2026-10-30).
+    """
+    bds_job = None
+    # Iniciar BDS con aislamiento de señales (CREATE_NEW_PROCESS_GROUP) y con
+    # su propia consola, sin ventana: en la del wrapper, cerrarla con la X lo
+    # mataba al instante, sin guardar (_al_cerrar_la_ventana).
+    try:
+        wstate.server_process = subprocess.Popen(
+            [wstate.SERVER_EXE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            cwd=wstate.BASE_DIR,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+        )
+        if sys.platform == "win32":
+            bds_job = wpg.create_job_object_for_process(wstate.server_process.pid)
+            if not bds_job:
+                print(L("[Wrapper] [ERROR] No se pudo configurar el Job Object de Windows para BDS. Abortando.",
+                        "[Wrapper] [ERROR] Could not configure Windows Job Object for BDS. Aborting."))
+                try:
+                    wstate.server_process.kill()
+                    wstate.server_process.wait()
+                except Exception:
+                    pass
+                wrapper_mutex.close()
+                return False, None
+        # BDS lanzado: desde aqui read_stdin entrega el 'stop' encolado. La GUI
+        # deja de dar margen extra a su fase 1 (cubria el backup inicial).
+        _emit_event("bds_launched", pid=wstate.server_process.pid)
+    except Exception as e:
+        print(L(f"[Wrapper] Error al iniciar BDS: {e}", f"[Wrapper] Error starting BDS: {e}"))
+        wrapper_mutex.close()
+        return False, None
+    return True, bds_job
+
+
+def _esperar_al_worker_de_backup(current_worker, worker_timeout):
+    """Paso 1 del cierre: espera al worker caliente y, si no termina, lo fuerza.
+
+    Sin worker vivo pero con un backup marcado en curso, reanuda las
+    escrituras (save resume residual). Extraido del finally del __main__
+    (2026-10-30) para probarlo por comportamiento.
+    """
+    if current_worker and current_worker.is_alive():
+        # Join = timeout ESCALADO del propio worker + margen (piso 135 s):
+        # con un fijo, un snapshot grande hacia que este cierre matara al
+        # worker ANTES de que venciera su timeout (carrera de dos rutas
+        # de kill sobre el mismo proceso, ver wrapper_state).
+        worker_join_timeout = wstate.worker_join_timeout_sec(worker_timeout)
+        print(L(f"[Wrapper] Esperando a que termine el backup en curso (Max {worker_join_timeout}s)...", f"[Wrapper] Waiting for the running backup to finish (Max {worker_join_timeout}s)..."))
+        try:
+            current_worker.join(timeout=worker_join_timeout)
+        except KeyboardInterrupt:
+            print(L("[Wrapper] Interrupción por teclado durante join del worker.", "[Wrapper] Keyboard interrupt during worker join."))
+
+        if current_worker.is_alive():
+            print(L("[Wrapper] Worker de compresion no termino a tiempo. forzando terminacion del proceso de compresion...", "[Wrapper] Compression worker did not finish in time. Forcing termination of the compression process..."))
+
+            with wstate.state_lock:
+                proc_to_kill = wstate.active_compress_process
+            if proc_to_kill:
+                wrapper_backup._force_kill_compress_process(proc_to_kill)
+
+            should_send_resume = False
+            cancel_worker = None
+            with wstate.state_lock:
+                if wstate.backup_in_progress:
+                    cancel_worker = wstate.backup_cancel_event
+                    wstate.backup_in_progress = False
+                    wstate.backup_dispatched = False
+                    wstate.save_query_ready_seen = False
+                    wstate.backup_cancel_event = None
+                    should_send_resume = True
+
+            if cancel_worker:
+                cancel_worker.set()
+
+            if should_send_resume:
+                send_command("save resume")
+    else:
+        should_send_resume = False
+        cancel_worker = None
+        with wstate.state_lock:
+            if wstate.backup_in_progress:
+                print(L("[Wrapper] Recuperación: enviando save resume residual...", "[Wrapper] Recovery: sending residual save resume..."))
+                cancel_worker = wstate.backup_cancel_event
+                wstate.backup_in_progress = False
+                wstate.backup_dispatched = False
+                wstate.save_query_ready_seen = False
+                wstate.backup_cancel_event = None
+                should_send_resume = True
+
+        if cancel_worker:
+            cancel_worker.set()
+
+        if should_send_resume:
+            send_command("save resume")
+
+# ═══════════════════════════════════════════════════════════════
+# PUNTO DE ENTRADA PRINCIPAL
+# ═══════════════════════════════════════════════════════════════
+if __name__ == "__main__":
+    # Primero: si la GUI (unico lector de esta tuberia) muere, ningun print
+    # puede interrumpir backups, el "save resume" ni el backup de cierre.
+    proteger_salida_consola()
+    if sys.argv[1:2] == [ARG_TERMINAR_CIERRE]:
+        sys.exit(terminar_cierre(int(sys.argv[2]), int(sys.argv[3])))
+    wrapper_mutex = wpg.NamedMutex(wpg.wrapper_mutex_name(wstate.BASE_DIR))
+    # Mutex propio y recuperacion bajo el mutex de operacion (_tomar_la_instalacion).
+    if not _tomar_la_instalacion(wrapper_mutex):
         sys.exit(1)
 
     # Canal de eventos: rotar viejos y anunciar el boot (la GUI usa este
@@ -605,38 +802,11 @@ if __name__ == "__main__":
     with wstate.state_lock:
         wstate.last_backup_completed_time = time.time()
 
-    # Iniciar BDS con aislamiento de señales (CREATE_NEW_PROCESS_GROUP)
-    try:
-        wstate.server_process = subprocess.Popen(
-            [wstate.SERVER_EXE],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            cwd=wstate.BASE_DIR,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-        )
-        if sys.platform == "win32":
-            bds_job = wpg.create_job_object_for_process(wstate.server_process.pid)
-            if not bds_job:
-                print(L("[Wrapper] [ERROR] No se pudo configurar el Job Object de Windows para BDS. Abortando.",
-                        "[Wrapper] [ERROR] Could not configure Windows Job Object for BDS. Aborting."))
-                try:
-                    wstate.server_process.kill()
-                    wstate.server_process.wait()
-                except Exception:
-                    pass
-                wrapper_mutex.close()
-                sys.exit(1)
-        # BDS lanzado: desde aqui read_stdin entrega el 'stop' encolado. La GUI
-        # deja de dar margen extra a su fase 1 (cubria el backup inicial).
-        _emit_event("bds_launched", pid=wstate.server_process.pid)
-    except Exception as e:
-        print(L(f"[Wrapper] Error al iniciar BDS: {e}", f"[Wrapper] Error starting BDS: {e}"))
-        wrapper_mutex.close()
+    # BDS + Job Object + bds_launched, ANTES de los hilos (_lanzar_bds).
+    bds_lanzado, bds_job = _lanzar_bds(wrapper_mutex)
+    if not bds_lanzado:
         sys.exit(1)
+    wpg.on_console_close(lambda: _al_cerrar_la_ventana(bds_job))
 
     # Lanzar hilos de servicio
     threading.Thread(target=read_stdout, daemon=True).start()
@@ -704,7 +874,8 @@ if __name__ == "__main__":
         # terminó". La GUI (server_gui_server) espera esta linea para saber que
         # el mundo quedo quieto; NO espera la salida del proceso (que tarda el
         # backup final de cierre, hasta 240s).
-        print(L("[Wrapper] BDS detenido. Iniciando limpieza final de cierre...", "[Wrapper] BDS stopped. Starting final shutdown cleanup..."))
+        print(L(f"[Wrapper] {texto_marca(MARCA_BDS_DETENIDO)}. Iniciando limpieza final de cierre...",
+                f"[Wrapper] {texto_marca(MARCA_BDS_DETENIDO)}. Starting final shutdown cleanup..."))
         _emit_event("server_stopped", returncode=(wstate.server_process.returncode if wstate.server_process else None))
         try:
             with wstate.state_lock:
@@ -713,60 +884,7 @@ if __name__ == "__main__":
                 worker_timeout = wstate.active_worker_timeout_sec
 
             # ── Paso 1: Esperar al worker de backup si está activo ──
-            if current_worker and current_worker.is_alive():
-                # Join = timeout ESCALADO del propio worker + margen (piso 135 s):
-                # con un fijo, un snapshot grande hacia que este cierre matara al
-                # worker ANTES de que venciera su timeout (carrera de dos rutas
-                # de kill sobre el mismo proceso, ver wrapper_state).
-                worker_join_timeout = wstate.worker_join_timeout_sec(worker_timeout)
-                print(L(f"[Wrapper] Esperando a que termine el backup en curso (Max {worker_join_timeout}s)...", f"[Wrapper] Waiting for the running backup to finish (Max {worker_join_timeout}s)..."))
-                try:
-                    current_worker.join(timeout=worker_join_timeout)
-                except KeyboardInterrupt:
-                    print(L("[Wrapper] Interrupción por teclado durante join del worker.", "[Wrapper] Keyboard interrupt during worker join."))
-
-                if current_worker.is_alive():
-                    print(L("[Wrapper] Worker de compresion no termino a tiempo. forzando terminacion del proceso de compresion...", "[Wrapper] Compression worker did not finish in time. Forcing termination of the compression process..."))
-                    
-                    with wstate.state_lock:
-                        proc_to_kill = wstate.active_compress_process
-                    if proc_to_kill:
-                        wrapper_backup._force_kill_compress_process(proc_to_kill)
-                            
-                    should_send_resume = False
-                    cancel_worker = None
-                    with wstate.state_lock:
-                        if wstate.backup_in_progress:
-                            cancel_worker = wstate.backup_cancel_event
-                            wstate.backup_in_progress = False
-                            wstate.backup_dispatched = False
-                            wstate.save_query_ready_seen = False
-                            wstate.backup_cancel_event = None
-                            should_send_resume = True
-
-                    if cancel_worker:
-                        cancel_worker.set()
-
-                    if should_send_resume:
-                        send_command("save resume")
-            else:
-                should_send_resume = False
-                cancel_worker = None
-                with wstate.state_lock:
-                    if wstate.backup_in_progress:
-                        print(L("[Wrapper] Recuperación: enviando save resume residual...", "[Wrapper] Recovery: sending residual save resume..."))
-                        cancel_worker = wstate.backup_cancel_event
-                        wstate.backup_in_progress = False
-                        wstate.backup_dispatched = False
-                        wstate.save_query_ready_seen = False
-                        wstate.backup_cancel_event = None
-                        should_send_resume = True
-
-                if cancel_worker:
-                    cancel_worker.set()
-
-                if should_send_resume:
-                    send_command("save resume")
+            _esperar_al_worker_de_backup(current_worker, worker_timeout)
 
             # ── Paso 2: Backup final de cierre ──
             if wstate.server_process and wstate.server_process.returncode is not None and wstate.server_process.returncode != 0:
@@ -778,18 +896,8 @@ if __name__ == "__main__":
                 final_thread = threading.Thread(target=execute_final_backup, daemon=True)
 
             final_thread.start()
-            # Timeout proporcional al tamano del mundo (H1-2026-09-25): con el
-            # fijo de FINAL_BACKUP_TIMEOUT_SEC, un mundo grande perdia su
-            # backup de cierre (el hilo daemon moria con el proceso al salir).
-            estimado = auto_backup.estimate_backup_total_bytes()
-            final_timeout = wstate.scaled_backup_timeout_sec(estimado, wstate.FINAL_BACKUP_TIMEOUT_SEC)
-            try:
-                final_thread.join(timeout=final_timeout)
-            except KeyboardInterrupt:
-                print(L("[Wrapper] Interrupción por teclado durante backup final.", "[Wrapper] Keyboard interrupt during final backup."))
-
-            if final_thread.is_alive():
-                print(L(f"[Wrapper] [WARN] Backup de cierre excedio los {final_timeout}s y quedo incompleto (se descarta; el .tmp se limpia solo). Finalizando proceso.", f"[Wrapper] [WARN] Shutdown backup exceeded {final_timeout}s and is incomplete (discarded; the .tmp is cleaned up automatically). Terminating."))
+            _esperar_backup_final(final_thread)
+            wpg.on_console_close(None)  # hecho: cerrar la ventana ya no pierde nada
 
             print(L("[Wrapper] Servidor finalizado limpiamente. Adiós.", "[Wrapper] Server finished cleanly. Goodbye."))
         except BaseException as e:

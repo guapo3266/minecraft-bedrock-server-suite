@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from console_lang import L
-from gui_backend import config
+from gui_backend import config, supervisor
 from gui_backend.security import _ensure_local, _check_origin
 from gui_backend.services.properties import _read_props_values
 from gui_backend.state import manager, build_public_status
@@ -141,27 +141,13 @@ async def send_command(req: CommandRequest, request: Request):
         manager.add_log(L("[SISTEMA] El servidor de Minecraft está APAGADO. Presiona '▶ Iniciar Servidor' primero.", "[SISTEMA] The Minecraft server is OFF. Press '▶ Start Server' first."), "error")
         return {"status": "offline", "message": "El servidor no está en ejecución"}
     
-    # La escritura va primero: 'stop' marca stop_requested SOLO TRAS ENTREGAR
-    # el comando (misma regla que /api/action/stop): si el stdin falla justo
-    # en un stop, el flag quedaba True con el servidor vivo e inhibia al
-    # watchdog ante un crash real.
+    # Un 'stop' (tambien en un comando multilinea) marca stop_requested solo
+    # tras entregarlo: lo resuelve supervisor.send_to_wrapper.
     try:
-        with manager.stdin_lock:
-            manager.wrapper_process.stdin.write(cmd + "\n")
-            manager.wrapper_process.stdin.flush()
+        supervisor.send_to_wrapper(cmd)
     except Exception as e:
         manager.add_log(L(f"[GUI Backend] Error enviando comando: {e}", f"[GUI Backend] Error sending command: {e}"), "error")
         return {"status": "error", "message": str(e)}
-
-    # 'stop' en consola apaga el wrapper entero (lo intercepta el wrapper,
-    # no BDS): es un stop deliberado y el watchdog no debe re-lanzarlo.
-    # Se compara por LINEA: un comando multi-linea tipo "list\nstop" tambien
-    # termina el wrapper en read_stdin y debe contar como stop deliberado.
-    # Mismo criterio de particion que el wrapper (solo \r\n): splitlines()
-    # tambien parte por \v \f \x1c-\x1e \x85 \u2028 \u2029 y un "x\x0bstop"
-    # marcaba stop_requested con el wrapper vivo (2026-09-25).
-    if "stop" in {line.strip().lower() for line in cmd.replace("\r", "\n").split("\n")}:
-        manager.stop_requested = True
 
     manager.add_log(f"> {cmd}", "command")
     return {"status": "ok", "command": cmd}

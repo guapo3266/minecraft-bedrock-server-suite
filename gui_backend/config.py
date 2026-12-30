@@ -35,3 +35,6 @@ WATCHDOG_POLL_SEC = 5             # Periodo del ciclo de vigilancia
 WATCHDOG_STABLE_UPTIME_SEC = 600  # Uptime tras el cual se reinicia el backoff de crashes
 WATCHDOG_BACKOFF_SCHEDULE = (30, 60, 120, 300)  # Segundos entre re-arranques consecutivos
 WATCHDOG_MAX_CRASH_RESTARTS = 5   # Tope de re-arranques fallidos seguidos (2026-09-25)
+
+# Canal NDJSON del wrapper (gui_backend/supervisor.py, 2026-10-30).
+EVENTS_START_WARN_SEC = 120       # Aviso si una sesion viva no confirma su canal (wrapper_started)

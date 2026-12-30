@@ -6,8 +6,10 @@ Proporciona utilidades ligeras con ctypes estándar (sin dependencias externas):
    wrapper o coordinar backups entre procesos independientes.
 2. Job Objects: Job Object con JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE para asegurar
    que bedrock_server.exe muera si el wrapper o la GUI son terminados de forma abrupta.
+3. Cierre de la ventana de consola: aviso al wrapper y relevo a otro proceso.
 """
 import os
+import subprocess
 import sys
 import time
 import hashlib
@@ -288,3 +290,70 @@ def close_job_object(h_job):
             kernel32.CloseHandle(h_job)
         except Exception:
             pass
+
+
+# ── Cierre de la ventana de consola ──────────────────────────────────
+# Cerrar la ventana, cerrar sesion y apagar el equipo (SetConsoleCtrlHandler).
+_CLOSE_EVENTS = (2, 5, 6)
+_close_callback = None
+_close_handler = None  # referencia viva: ctypes no retiene el callback
+
+
+def _on_console_event(event):
+    """Handler de consola. Siempre False: el sistema termina el proceso al volver."""
+    global _close_callback
+    if event in _CLOSE_EVENTS and _close_callback is not None:
+        callback, _close_callback = _close_callback, None  # una sola vez
+        try:
+            callback()
+        except Exception as e:
+            print(L(f"[Wrapper] Error al cerrar la ventana: {e}", f"[Wrapper] Error while closing the window: {e}"))
+    return False
+
+
+def on_console_close(callback):
+    """Llama a `callback()` si se cierra la ventana (la X). None lo retira.
+
+    Windows espera unos 5 s a que vuelva y despues mata el proceso: lo que
+    tarde mas va en otro proceso (spawn_with_handles). Devuelve True si el
+    aviso quedo registrado.
+    """
+    global _close_callback, _close_handler
+    _close_callback = callback
+    if not kernel32 or _close_handler is not None:
+        return _close_handler is not None
+    handler = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)(_on_console_event)
+    if kernel32.SetConsoleCtrlHandler(handler, True):
+        _close_handler = handler
+    return _close_handler is not None
+
+
+def spawn_with_handles(args, handles, cwd):
+    """Lanza `args` sin ventana y con copia de `handles` (mismos valores).
+
+    El hijo tiene su propia consola oculta, asi que sobrevive al cierre de la
+    ventana de este proceso. Heredar el handle del Job Object lo mantiene
+    abierto: el proceso que contiene no muere con este.
+    """
+    startup = subprocess.STARTUPINFO()
+    startup.lpAttributeList = {"handle_list": [int(h) for h in handles]}
+    for handle in handles:
+        os.set_handle_inheritable(int(handle), True)
+    return subprocess.Popen(
+        args, cwd=cwd, startupinfo=startup,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+def wait_process_or_kill_job(process_handle, h_job, timeout_sec):
+    """Espera a que termine el proceso; si no, termina su Job Object.
+
+    True si termino solo. Recibe handles heredados (spawn_with_handles).
+    """
+    process_handle, h_job = wintypes.HANDLE(process_handle), wintypes.HANDLE(h_job)
+    if kernel32.WaitForSingleObject(process_handle, wintypes.DWORD(int(timeout_sec * 1000))) == WAIT_OBJECT_0:
+        return True
+    kernel32.TerminateJobObject(h_job, 1)
+    kernel32.WaitForSingleObject(process_handle, wintypes.DWORD(5000))
+    return False

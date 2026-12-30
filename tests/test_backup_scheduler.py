@@ -160,3 +160,51 @@ def test_proceso_muerto_corta_el_loop_sin_comandos(scheduler_env, monkeypatch):
     sw.backup_scheduler()  # retorna al ver poll() != None
 
     assert comandos == []
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-11 · M1: el watchdog de backup no aborta durante la recoleccion activa
+# ═══════════════════════════════════════════════════════════════════════
+def test_holding_con_recoleccion_activa_no_dispara_watchdog(scheduler_env, monkeypatch):
+    """BDS respondio (ready) y hay archivos en el snapshot, pero el listado
+    sigue llegando (silencio < 5s) y el save hold fue hace 61s. El watchdog
+    viejo abortaba cada ciclo con el diagnostico falso de 'no respondio';
+    ahora la recoleccion activa NO se aborta."""
+    comandos = []
+    monkeypatch.setattr(sw, "send_command", comandos.append)
+    with wstate.state_lock:
+        wstate.backup_in_progress = True
+        wstate.backup_dispatched = False
+        wstate.save_query_ready_seen = True
+        wstate.last_save_snapshot = [("level.dat", 10)]
+        wstate.last_snapshot_update_time = time.time() - 2  # silencio < 5s
+        wstate.save_hold_timestamp = time.time() - 61       # hold hace 61s
+
+    _una_iteracion(monkeypatch)
+
+    assert "save resume" not in comandos, comandos
+    with wstate.state_lock:
+        assert wstate.backup_in_progress is True
+        assert wstate.backup_dispatched is False
+        assert wstate.watchdog_fired is False
+
+
+def test_holding_respuesta_sin_archivos_dispara_watchdog(scheduler_env, monkeypatch):
+    """Caso (b): 'Data saved...' llego PERO el snapshot quedo vacio y lleva
+    61s sin avanzar: recoleccion estancada de verdad -> resume forzado."""
+    comandos = []
+    monkeypatch.setattr(sw, "send_command", comandos.append)
+    with wstate.state_lock:
+        wstate.backup_in_progress = True
+        wstate.backup_dispatched = False
+        wstate.save_query_ready_seen = True
+        wstate.last_save_snapshot = []
+        wstate.last_snapshot_update_time = time.time() - 61
+        wstate.save_hold_timestamp = time.time() - 61
+
+    _una_iteracion(monkeypatch)
+
+    assert "save resume" in comandos, comandos
+    with wstate.state_lock:
+        assert wstate.backup_in_progress is False
+        assert wstate.watchdog_fired is True

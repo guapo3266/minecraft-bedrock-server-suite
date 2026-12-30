@@ -52,3 +52,29 @@ def parse_save_query_files(line):
         if clean_rel:
             parsed.append((clean_rel, int(size_str)))
     return parsed
+
+
+# Archivos del mundo sin el nombre de la carpeta delante: BDS lo escribe
+# siempre, pero _resolve_snapshot_path tambien admite la forma corta.
+_RE_BARE_WORLD_FILE = re.compile(r"(?:db/.+|level\.dat(?:_old)?|levelname\.txt)", re.IGNORECASE)
+
+
+def is_world_listing(files, world_name):
+    """True si TODAS las entradas son archivos del mundo `world_name`.
+
+    Durante un backup en caliente la consola sigue recibiendo lineas de los
+    addons, y una como "TPS:20" casa con "<ruta>:<bytes>". Entraba en el
+    snapshot como un archivo inexistente, y cada linea asi renovaba la espera
+    de silencio: el backup fallaba en todos los reintentos o no salia nunca
+    (2026-12-29). Se exige la linea entera, no entrada por entrada: un addon
+    que repite el chat no debe colar "<mundo>/level.dat:0" detras de otra cosa.
+    """
+    prefix = world_name.lower() + "/"
+
+    def _is_world_file(path):
+        path = path.replace("\\", "/")
+        if path.lower().startswith("worlds/"):
+            path = path[len("worlds/"):]
+        return path.lower().startswith(prefix) or bool(_RE_BARE_WORLD_FILE.fullmatch(path))
+
+    return bool(files) and all(_is_world_file(path) for path, _size in files)

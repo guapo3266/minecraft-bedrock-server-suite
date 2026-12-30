@@ -62,8 +62,15 @@ def _pre_bds_allowance_sec():
         return wrapper_state.FINAL_BACKUP_TIMEOUT_SEC
 
 
-def _wait_server_stopped():
+def _wait_server_stopped(stopped_event=None, session=None):
     """Fase 1 G8: espera a que BDS muera. Devuelve (detenido, segundos esperados).
+
+    `stopped_event` es el de la sesion que se esta deteniendo, capturado por
+    el llamador ANTES de enviar el stop (por defecto, el de la sesion pasada o
+    la actual): asi la espera no se confunde si entretanto se abre otra sesion
+    (2026-10-30). Si se pasa `session`, el sondeo pre-BDS se corta en cuanto
+    esa sesion sale o deja de ser la actual, para que el backup inicial de una
+    sesion nueva nunca reinicie `stop_budget`.
 
     El wrapper hace su backup inicial ANTES de lanzar BDS y no lee stdin hasta
     entonces: un 'stop' enviado en esa ventana queda en la tuberia y se aplica
@@ -81,11 +88,21 @@ def _wait_server_stopped():
     BDS no se haya lanzado, se sondea; despues es la espera de siempre. Los
     plazos se descuentan con el timeout de cada espera, no con el reloj.
     """
+    if stopped_event is None:
+        with manager.lock:
+            stopped_event = session.bds_stopped if session is not None else manager.server_stopped_event
     start = time.monotonic()
     stop_budget = config.SERVER_STOP_TIMEOUT_SEC
     pre_bds_budget = None
-    while manager.is_running and (manager.wrapper_pre_bds or not manager.events_alive):
-        pre_bds = manager.wrapper_pre_bds
+    while True:
+        with manager.lock:
+            if session is not None and (session.exited.is_set() or manager.session is not session):
+                break
+            running = manager.is_running
+            pre_bds = manager.wrapper_pre_bds
+            events_alive = manager.events_alive
+        if not (running and (pre_bds or not events_alive)):
+            break
         if pre_bds and pre_bds_budget is None:
             pre_bds_budget = _pre_bds_allowance_sec()
         if pre_bds and pre_bds_budget > 0:
@@ -98,19 +115,20 @@ def _wait_server_stopped():
                 return False, time.monotonic() - start
             step = min(_PRE_BDS_POLL_SEC, stop_budget)
             stop_budget -= step
-        if manager.server_stopped_event.wait(timeout=step):
+        if stopped_event.wait(timeout=step):
             return True, time.monotonic() - start
-    stopped = manager.server_stopped_event.wait(timeout=max(0.0, stop_budget))
+    stopped = stopped_event.wait(timeout=max(0.0, stop_budget))
     return stopped, time.monotonic() - start
 
 
-def _launch_wrapper():
-    """Lanza el wrapper bajo op_lock, SIN sonda de instancia externa.
+def _launch_wrapper(check_external=False):
+    """Lanza el wrapper bajo op_lock; sonda de instancia externa opcional.
 
-    Lo llaman start_wrapper (que si sondea antes) y restart_wrapper (que
-    acaba de parar su PROPIA instancia: sondear lo bloquearia por un BDS
-    ajeno corriendo en otra instalacion de la misma maquina). Devuelve
-    (status, detalle): 'starting' | 'already_running' | 'busy' | 'error'.
+    Lo llaman start_wrapper (con `check_external=True`, dentro de op_lock para
+    no abrir un TOCTOU entre la sonda y el spawn) y restart_wrapper (sin sonda:
+    acaba de parar su PROPIA instancia y un BDS ajeno en otra instalacion de la
+    misma maquina no debe bloquearlo). Devuelve (status, detalle):
+    'starting' | 'already_running' | 'busy' | 'external' | 'error'.
 
     El subproceso se crea BAJO op_lock (FIX G1): wrapper_process existe antes
     de liberarlo, de modo que update_bds y restore no pueden ver
@@ -121,8 +139,14 @@ def _launch_wrapper():
     if not manager.op_lock.acquire(blocking=False):
         return "busy", ""
     try:
-        if manager.is_running:
-            return "already_running", ""
+        with manager.lock:
+            if manager.is_running:
+                return "already_running", ""
+        if check_external:
+            from gui_backend.services import external_probe
+            is_ext, _ = external_probe.detect_external_bds()
+            if is_ext:
+                return "external", ""
         try:
             proc = supervisor._spawn_wrapper_process()
         except Exception as e:
@@ -134,8 +158,8 @@ def _launch_wrapper():
         # (run_wrapper_thread usa el mismo manager.lock en su finally): sin
         # esto, un finally concurrente de la sesion anterior podria marcar
         # como muerta la sesion recien lanzada. _spawn_wrapper_process ya
-        # limpio los eventos; se re-limpian aqui para que el set/clear quede
-        # serializado con el cierre.
+        # abrio la sesion con eventos propios sin fijar; si el spawn fue
+        # sustituido (tests), se adopta aqui, serializada con el cierre.
         with manager.lock:
             manager.wrapper_process = proc
             manager.is_running = True
@@ -143,8 +167,7 @@ def _launch_wrapper():
             # watchdog vea is_running=True con el start_time de la sesion
             # anterior (decide el reinicio diario por el arranque, 2026-10-20).
             manager.start_time = time.time()
-            manager.wrapper_exit_event.clear()
-            manager.server_stopped_event.clear()
+            supervisor._session_for_locked(proc)
     finally:
         manager.op_lock.release()
     threading.Thread(target=supervisor.run_wrapper_thread, args=(proc,), daemon=True).start()
@@ -152,15 +175,92 @@ def _launch_wrapper():
 
 
 def start_wrapper():
-    """Sonda de instancia externa + lanzamiento. Devuelve (status, detalle).
+    """Sonda de instancia externa + lanzamiento bajo op_lock. Devuelve (status, detalle).
 
     status: 'starting' | 'already_running' | 'busy' | 'external' | 'error'.
     """
-    from gui_backend.services import external_probe
-    is_ext, _ = external_probe.detect_external_bds()
-    if is_ext:
-        return "external", ""
-    return _launch_wrapper()
+    return _launch_wrapper(check_external=True)
+
+
+# ═══════════════════════════════════════════════════════════════
+# Admision de operaciones largas (2026-10-30)
+# ───────────────────────────────────────────────────────────────
+# Un reinicio, una actualizacion o reversion de BDS y una actualizacion de la
+# suite no se solapan. Antes la regla vivia solo en routers/actions.py: el
+# reinicio diario del watchdog la saltaba y una actualizacion pedida durante
+# un reinicio arrancaba igual. Toda entrada pasa por aqui, y el flag se libera
+# siempre, tambien si el hilo no llega a arrancar.
+# ═══════════════════════════════════════════════════════════════
+_OPERATION_FLAGS = {"restart": "restart_in_progress", "update": "update_in_progress"}
+
+
+def _busy_reason_locked():
+    if manager.suite_update_in_progress:
+        return "suite_update"
+    if manager.update_in_progress:
+        return "update"
+    if manager.restart_in_progress:
+        return "restart"
+    return None
+
+
+def busy_reason():
+    """Que operacion larga impide empezar otra ahora (None si ninguna)."""
+    with manager.lock:
+        return _busy_reason_locked()
+
+
+def _admit(kind):
+    with manager.lock:
+        reason = _busy_reason_locked()
+        if reason is None:
+            setattr(manager, _OPERATION_FLAGS[kind], True)
+    if reason is None:
+        # El frontend ve la operacion en curso antes de la respuesta al POST.
+        manager.update_status()
+    return reason
+
+
+def _release(kind):
+    with manager.lock:
+        setattr(manager, _OPERATION_FLAGS[kind], False)
+    manager.update_status()
+
+
+def dispatch_operation(kind, target):
+    """Admite `kind` ('restart' | 'update') y ejecuta `target` en un hilo daemon.
+
+    Devuelve None si la lanzo, o el motivo del rechazo: 'suite_update',
+    'update' o 'restart'. El flag de `kind` dura lo que `target`.
+    """
+    reason = _admit(kind)
+    if reason is not None:
+        return reason
+
+    def run():
+        try:
+            target()
+        finally:
+            _release(kind)
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except BaseException:
+        _release(kind)
+        raise
+    return None
+
+
+def run_operation(kind, target):
+    """Como dispatch_operation, pero en el hilo actual (watchdog)."""
+    reason = _admit(kind)
+    if reason is not None:
+        return reason
+    try:
+        target()
+    finally:
+        _release(kind)
+    return None
 
 
 def restart_wrapper():
@@ -169,12 +269,20 @@ def restart_wrapper():
     Nunca lanza: los abortos se loguean. El stop es deliberado, asi que marca
     manager.stop_requested para que el watchdog no lo tome por un crash.
     """
-    exit_event = manager.wrapper_exit_event
-    if manager.is_running and manager.wrapper_process:
+    # Snapshot atomico de la sesion que se detiene antes de enviar el stop:
+    # una sesion nueva trae sus propios eventos y no puede confundir estas
+    # esperas ni recibir un 'stop' destinado a la anterior.
+    with manager.lock:
+        running = manager.is_running
+        proc = manager.wrapper_process
+        session = manager.session if (proc is not None and manager.session is not None and manager.session.process is proc) else None
+        exit_event = session.exited if session is not None else manager.wrapper_exit_event
+        stopped_event = session.bds_stopped if session is not None else manager.server_stopped_event
+    if running and proc:
         try:
-            with manager.stdin_lock:
-                manager.wrapper_process.stdin.write("stop\n")
-                manager.wrapper_process.stdin.flush()
+            # Marca stop_requested solo tras entregar: un fallo no debe dar por
+            # deliberada la ausencia de un wrapper que sigue vivo.
+            supervisor.send_to_wrapper("stop", expected_process=proc)
         except Exception as e:
             manager.add_log(
                 L(f"[GUI Backend] Reinicio cancelado: no se pudo enviar 'stop' al wrapper ({e}).",
@@ -182,10 +290,6 @@ def restart_wrapper():
                 "error",
             )
             return
-        # Solo tras entrega correcta: un fallo no debe marcar la ausencia del
-        # wrapper como deliberada mientras el servidor sigue vivo (misma regla
-        # que /api/action/stop; si no, el watchdog no re-lanzaria un crash real).
-        manager.stop_requested = True
         manager.add_log(L("[GUI Backend] Reiniciando servidor...", "[GUI Backend] Restarting server..."), "system")
         # G8: espera en DOS fases antes de lanzar otro wrapper (evita dobles
         # instancias y pisado de estado):
@@ -193,7 +297,7 @@ def restart_wrapper():
         #    wrapper). Esperar solo la salida del wrapper con 30s abortaba el
         #    reinicio en mundos grandes: ese evento llega tras el backup final.
         #    Un backup inicial en curso no consume el plazo (_wait_server_stopped).
-        stopped, waited = _wait_server_stopped()
+        stopped, waited = _wait_server_stopped(stopped_event, session=session)
         if not stopped:
             waited_s = round(waited)
             manager.add_log(
@@ -242,12 +346,17 @@ def stop_and_wait(tag="[Actualizador BDS]"):
     True si el servidor quedo detenido o ya lo estaba; False si aborto por
     timeout — el llamador NO debe tocar la instalacion en ese caso.
     """
-    if not (manager.is_running and manager.wrapper_process):
+    with manager.lock:
+        running = manager.is_running
+        proc = manager.wrapper_process
+        session = manager.session if (proc is not None and manager.session is not None and manager.session.process is proc) else None
+        exit_event = session.exited if session is not None else manager.wrapper_exit_event
+        stopped_event = session.bds_stopped if session is not None else manager.server_stopped_event
+    if not (running and proc):
         return True
     try:
-        with manager.stdin_lock:
-            manager.wrapper_process.stdin.write("stop\n")
-            manager.wrapper_process.stdin.flush()
+        # Marca stop_requested solo tras entregar (misma regla que el router).
+        supervisor.send_to_wrapper("stop", expected_process=proc)
     except Exception as e:
         manager.add_log(
             L(f"{tag} No se pudo enviar 'stop' al wrapper ({e}). Operación cancelada.",
@@ -255,14 +364,11 @@ def stop_and_wait(tag="[Actualizador BDS]"):
             "error",
         )
         return False
-    # Solo tras entrega correcta (misma regla que /api/action/stop): un fallo no
-    # debe inhibir al watchdog mientras el servidor sigue vivo.
-    manager.stop_requested = True
     manager.add_log(L(f"{tag} Deteniendo servidor de Minecraft...", f"{tag} Stopping Minecraft server..."), "system")
     # G8: dos fases — BDS muerto primero, despues el wrapper completo
     # (backup final de cierre incluido) antes de tocar binarios o mundos.
     # Un backup inicial en curso no consume el plazo (_wait_server_stopped).
-    stopped, waited = _wait_server_stopped()
+    stopped, waited = _wait_server_stopped(stopped_event, session=session)
     if not stopped:
         waited_s = round(waited)
         manager.add_log(
@@ -274,7 +380,7 @@ def stop_and_wait(tag="[Actualizador BDS]"):
         )
         return False
     wrapper_exit_timeout = wrapper_exit_timeout_sec()
-    if not manager.wrapper_exit_event.wait(timeout=wrapper_exit_timeout):
+    if not exit_event.wait(timeout=wrapper_exit_timeout):
         manager.add_log(
             L(f"{tag} El wrapper no termino en {wrapper_exit_timeout}s "
               "(incluye el backup final de cierre). Operación cancelada.",

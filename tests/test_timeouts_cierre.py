@@ -28,6 +28,7 @@ import wrapper_state as wstate
 from gui_backend import config
 from gui_backend.services import lifecycle
 from gui_backend.state import manager
+import auto_backup as ab
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GB = 1024 ** 3
@@ -243,13 +244,30 @@ def test_restart_wrapper_usa_el_tope_escalado(monkeypatch):
 
 
 def test_las_esperas_de_fase2_no_usan_el_piso_suelto():
-    """Anti-drift: ninguna espera de fase 2 puede volver a leer
-    config.WRAPPER_EXIT_TIMEOUT_SEC directamente (perderia la escala)."""
-    src = Path(BASE_DIR, "gui_backend", "services", "lifecycle.py").read_text(encoding="utf-8")
-    tras_helper = src.split("def wrapper_exit_timeout_sec")[1].split("def _launch_wrapper")[1]
-    assert "config.WRAPPER_EXIT_TIMEOUT_SEC" not in tras_helper, (
-        "una espera de fase 2 volvio a usar el piso fijo en lugar de wrapper_exit_timeout_sec()")
-    assert tras_helper.count("wrapper_exit_timeout_sec()") == 2  # restart_wrapper + stop_and_wait
+    """Anti-drift (AST): ninguna espera de fase 2 puede volver a leer
+    config.WRAPPER_EXIT_TIMEOUT_SEC directamente (perderia la escala), sin
+    depender del orden de funciones en lifecycle.py."""
+    import ast
+    from tests import test_reglas_estructurales as _reglas
+
+    arbol = _reglas._arbol(Path(BASE_DIR, "gui_backend", "services", "lifecycle.py"))
+    infracciones = _reglas._usos_wrapper_exit_timeout_fuera_de_helper(arbol, permitir_helper=True)
+    assert infracciones == [], (
+        "una espera de fase 2 volvio a usar el piso fijo en lugar de wrapper_exit_timeout_sec(): %s"
+        % infracciones
+    )
+    helper = _reglas._funcion_top_level(arbol, "wrapper_exit_timeout_sec")
+    assert helper is not None and any(
+        isinstance(n, ast.Attribute) and n.attr == "WRAPPER_EXIT_TIMEOUT_SEC"
+        for n in ast.walk(helper)
+    )
+    for nombre in ("restart_wrapper", "stop_and_wait"):
+        fn = _reglas._funcion_top_level(arbol, nombre)
+        assert fn is not None and any(
+            isinstance(n, ast.Call) and _reglas._nombre_llamado(n) == "wrapper_exit_timeout_sec"
+            and not n.args and not n.keywords
+            for n in ast.walk(fn)
+        ), "%s debe usar wrapper_exit_timeout_sec()" % nombre
 
 
 # ── Wrapper: publicacion del timeout del worker y join de cierre ───────
@@ -314,13 +332,136 @@ def test_worker_limpia_el_timeout_si_no_pudo_lanzarse(monkeypatch, wstate_aislad
     assert wstate.active_worker_timeout_sec == 0
 
 
-def test_cierre_del_wrapper_usa_el_join_escalado():
-    """Anti-drift textual del `finally` de __main__ (no es invocable en un test):
-    el join del worker caliente usa wstate.worker_join_timeout_sec con el
-    timeout publicado, no la constante fija."""
-    src = Path(BASE_DIR, "server_wrapper.py").read_text(encoding="utf-8")
-    hasta_paso2 = src.split('if __name__ == "__main__":')[1].split("Paso 2")[0]
-    assert "worker_timeout = wstate.active_worker_timeout_sec" in hasta_paso2
-    assert "wstate.worker_join_timeout_sec(worker_timeout)" in hasta_paso2
-    assert "current_worker.join(timeout=worker_join_timeout)" in hasta_paso2
-    assert "join(timeout=wstate.WORKER_JOIN_ON_SHUTDOWN_SEC)" not in hasta_paso2
+class _HiloWorker:
+    """backup_thread falso: termina en el join (o no, si `cuelga`)."""
+
+    def __init__(self, cuelga=False):
+        self.vivo = True
+        self.cuelga = cuelga
+        self.timeouts = []
+
+    def is_alive(self):
+        return self.vivo
+
+    def join(self, timeout=None):
+        self.timeouts.append(timeout)
+        if not self.cuelga:
+            self.vivo = False
+
+
+@pytest.fixture
+def cierre(monkeypatch):
+    """Paso 1 del cierre del wrapper aislado: comandos y kill registrados."""
+    import server_wrapper as sw
+
+    registro = {"comandos": [], "matados": []}
+    monkeypatch.setattr(sw, "send_command", registro["comandos"].append)
+    monkeypatch.setattr(sw.wrapper_backup, "_force_kill_compress_process", registro["matados"].append)
+    for nombre, valor in (("backup_in_progress", False), ("backup_dispatched", False),
+                          ("save_query_ready_seen", False), ("backup_cancel_event", None),
+                          ("active_compress_process", None)):
+        monkeypatch.setattr(wstate, nombre, valor)
+    return sw, registro
+
+
+def test_cierre_del_wrapper_usa_el_join_escalado(cierre):
+    """El join del worker caliente usa wstate.worker_join_timeout_sec con el
+    timeout publicado por el worker, no la constante fija. Comportamiento
+    (2026-10-30): antes leia el texto del __main__ hasta el comentario
+    "Paso 2"."""
+    sw, registro = cierre
+    hilo = _HiloWorker()
+    sw._esperar_al_worker_de_backup(hilo, 900)
+    assert hilo.timeouts == [wstate.worker_join_timeout_sec(900)]
+    assert registro == {"comandos": [], "matados": []}
+
+
+def test_worker_colgado_en_el_cierre_se_fuerza_y_reanuda(cierre, monkeypatch):
+    sw, registro = cierre
+    cancelado = types.SimpleNamespace(set=lambda: registro.setdefault("cancelado", True))
+    monkeypatch.setattr(wstate, "backup_in_progress", True)
+    monkeypatch.setattr(wstate, "backup_cancel_event", cancelado)
+    monkeypatch.setattr(wstate, "active_compress_process", "PROC")
+
+    sw._esperar_al_worker_de_backup(_HiloWorker(cuelga=True), 0)
+
+    assert registro["matados"] == ["PROC"]
+    assert registro.get("cancelado") is True
+    assert registro["comandos"] == ["save resume"]
+    assert wstate.backup_in_progress is False and wstate.backup_cancel_event is None
+
+
+def test_sin_worker_pero_con_backup_marcado_reanuda_las_escrituras(cierre, monkeypatch):
+    sw, registro = cierre
+    monkeypatch.setattr(wstate, "backup_in_progress", True)
+    sw._esperar_al_worker_de_backup(None, 0)
+    assert registro["comandos"] == ["save resume"]
+    assert wstate.backup_in_progress is False
+
+
+def test_sin_worker_ni_backup_no_envia_nada(cierre):
+    sw, registro = cierre
+    sw._esperar_al_worker_de_backup(None, 0)
+    assert registro == {"comandos": [], "matados": []}
+
+
+def test_el_cierre_pasa_al_paso_1_el_timeout_publicado_por_el_worker():
+    """El __main__ (no invocable) lee active_worker_timeout_sec bajo el lock y
+    se lo pasa a _esperar_al_worker_de_backup (ast, no texto)."""
+    import ast
+
+    arbol = ast.parse(Path(BASE_DIR, "server_wrapper.py").read_text(encoding="utf-8"))
+    main = next(n for n in arbol.body if isinstance(n, ast.If) and "__main__" in ast.unparse(n.test))
+    asignado = any(
+        isinstance(n, ast.Assign) and ast.unparse(n.value) == "wstate.active_worker_timeout_sec"
+        and [ast.unparse(t) for t in n.targets] == ["worker_timeout"]
+        for n in ast.walk(main)
+    )
+    llamado = any(
+        isinstance(n, ast.Call) and ast.unparse(n) == "_esperar_al_worker_de_backup(current_worker, worker_timeout)"
+        for n in ast.walk(main)
+    )
+    assert asignado and llamado
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-25 · H1: timeouts escalados con el tamano
+# ═══════════════════════════════════════════════════════════════════════
+def test_scaled_backup_timeout_sec_piso_escala_y_tope():
+    base = wstate.WORKER_COMPRESSION_TIMEOUT_SEC
+    gb = 1024 ** 3
+    assert wstate.scaled_backup_timeout_sec(0, base) == base
+    assert wstate.scaled_backup_timeout_sec(None, base) == base
+    assert wstate.scaled_backup_timeout_sec(-5, base) == base
+    assert wstate.scaled_backup_timeout_sec(100, base) == base  # piso historico
+    assert wstate.scaled_backup_timeout_sec(1 * gb, base) == base + wstate.BACKUP_TIMEOUT_SEC_PER_GB
+    assert wstate.scaled_backup_timeout_sec(4 * gb, base) == base + 4 * wstate.BACKUP_TIMEOUT_SEC_PER_GB
+    assert wstate.scaled_backup_timeout_sec(1000 * gb, base) == wstate.BACKUP_TIMEOUT_MAX_SEC
+
+
+def test_scaled_backup_timeout_sec_respeta_base_propia():
+    gb = 1024 ** 3
+    final = wstate.FINAL_BACKUP_TIMEOUT_SEC
+    assert wstate.scaled_backup_timeout_sec(2 * gb, final) == final + 2 * wstate.BACKUP_TIMEOUT_SEC_PER_GB
+
+
+def test_estimate_backup_total_bytes_cuenta_mundo_y_packs(tmp_path, monkeypatch):
+    mundo = tmp_path / "worlds" / "Mundo"
+    (mundo / "db").mkdir(parents=True)
+    (mundo / "level.dat").write_bytes(b"L" * 100)
+    (mundo / "db" / "a.ldb").write_bytes(b"D" * 50)
+    packs = tmp_path / "resource_packs" / "Pack"
+    packs.mkdir(parents=True)
+    (packs / "manifest.json").write_bytes(b"M" * 25)
+    monkeypatch.setattr(ab, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(ab, "get_world_dir", lambda base_dir=None: str(mundo))
+
+    assert ab.estimate_backup_total_bytes() == 175
+
+
+def test_estimate_backup_total_bytes_tolera_errores(monkeypatch):
+    def _boom():
+        raise OSError("sin acceso")
+
+    monkeypatch.setattr(ab, "get_world_dir", _boom)
+    assert ab.estimate_backup_total_bytes() == 0

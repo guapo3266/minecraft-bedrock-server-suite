@@ -9,13 +9,29 @@ from starlette.concurrency import run_in_threadpool
 
 import auto_backup
 from console_lang import L
-from gui_backend import config
+from gui_backend import config, supervisor
 from gui_backend.security import _ensure_local, _check_origin
 from gui_backend.services import bds_update as bds_update_service
 from gui_backend.services import lifecycle as lifecycle_service
 from gui_backend.state import manager
 
 router = APIRouter()
+
+
+def _respuesta_ocupado(motivo):
+    """Respuesta de update_bds/rollback_bds rechazados por la admisión común.
+
+    Otra actualización en curso conserva la respuesta histórica (el frontend
+    sigue esperando a que termine). Un reinicio o una actualización de la
+    suite responde 409: el frontend muestra el motivo y cierra el diálogo.
+    """
+    if motivo == "update":
+        return {"status": "already_updating"}
+    raise HTTPException(
+        status_code=409,
+        detail=L("Hay otra operación en curso (reinicio o actualización de la suite)",
+                 "Another operation is in progress (restart or suite update)"),
+    )
 
 
 @router.post("/api/action/{action_name}")
@@ -40,34 +56,21 @@ async def handle_action(action_name: str, request: Request):
         if not manager.is_running or not manager.wrapper_process:
             return {"status": "not_running"}
         try:
-            with manager.stdin_lock:
-                manager.wrapper_process.stdin.write("stop\n")
-                manager.wrapper_process.stdin.flush()
+            # Marca stop_requested solo tras entregar (el watchdog no re-lanza).
+            supervisor.send_to_wrapper("stop")
         except Exception as e:
             manager.add_log(L(f"[GUI Backend] Error enviando 'stop': {e}", f"[GUI Backend] Error sending 'stop': {e}"), "error")
             raise HTTPException(status_code=500, detail=L(f"Error al detener: {e}", f"Error stopping: {e}"))
-        # Solo tras entrega correcta: el watchdog no debe re-lanzar.
-        # (Antes se marcaba antes del write y un fallo dejaba el flag
-        # inhibiendo al watchdog mientras el servidor seguía vivo.)
-        manager.stop_requested = True
         manager.add_log(L("[GUI Backend] Comando 'stop' enviado...", "[GUI Backend] 'stop' command sent..."), "system")
         return {"status": "stopping"}
 
     elif action == "restart":
         # Guard de reentrada (2026-09-25): antes cada clic apilaba un hilo de
         # restart_wrapper nuevo (hasta 525s de esperas por hilo). Un solo
-        # restart en vuelo; los demas clics responden busy.
-        if manager.update_in_progress or manager.restart_in_progress:
+        # restart en vuelo; los demas clics responden busy. La admision es la
+        # comun de lifecycle (tambien la usa el reinicio diario del watchdog).
+        if lifecycle_service.dispatch_operation("restart", lifecycle_service.restart_wrapper) is not None:
             return {"status": "busy", "message": L("Operación en curso", "Operation in progress")}
-        manager.restart_in_progress = True
-
-        def do_restart():
-            try:
-                lifecycle_service.restart_wrapper()
-            finally:
-                manager.restart_in_progress = False
-
-        threading.Thread(target=do_restart, daemon=True).start()
         return {"status": "restarting"}
 
     elif action == "backup":
@@ -91,9 +94,7 @@ async def handle_action(action_name: str, request: Request):
             return {"status": "backup_dispatched"}
         else:
             try:
-                with manager.stdin_lock:
-                    manager.wrapper_process.stdin.write("backup\n")
-                    manager.wrapper_process.stdin.flush()
+                supervisor.send_to_wrapper("backup")
                 manager.add_log(L("[GUI Backend] Disparando backup en caliente (comando backup)...", "[GUI Backend] Triggering hot backup (backup command)..."), "backup")
             except Exception as e:
                 raise HTTPException(status_code=500, detail=L(f"Error al iniciar backup: {e}", f"Error starting backup: {e}"))
@@ -108,12 +109,13 @@ async def handle_action(action_name: str, request: Request):
                     status_code=409,
                     detail="Hay una instancia externa del servidor en ejecución",
                 )
-        # Guard anti doble actualización: dos threads pisándose bds_update.zip corromperían la instalación
-        if manager.update_in_progress:
-            return {"status": "already_updating"}
-        # Flag sincrónico para que el frontend sepa que hay una actualización en curso
-        manager.update_in_progress = True
-        manager.update_status()
+        # Guard anti doble actualización: dos threads pisándose bds_update.zip
+        # corromperían la instalación. La admisión común (lifecycle) además
+        # rechaza la actualización durante un reinicio o una actualización de
+        # la suite, y marca update_in_progress antes de responder.
+        ocupado = lifecycle_service.busy_reason()
+        if ocupado is not None:
+            return _respuesta_ocupado(ocupado)
 
         def do_update():
             # op_lock durante TODO el ciclo de actualizacion (detener el
@@ -154,12 +156,13 @@ async def handle_action(action_name: str, request: Request):
             except Exception as e:
                 manager.add_log(L(f"[Actualizador BDS] Error al actualizar: {e}", f"[Actualizador BDS] Error updating: {e}"), "error")
             finally:
+                # update_in_progress lo libera la admisión al volver.
                 manager.op_lock.release()
-                manager.update_in_progress = False
-                manager.update_status()
                 manager.add_log(L("[Actualizador BDS] Proceso de actualización finalizado.", "[Actualizador BDS] Update process finished."), "system")
 
-        threading.Thread(target=do_update, daemon=True).start()
+        ocupado = lifecycle_service.dispatch_operation("update", do_update)
+        if ocupado is not None:
+            return _respuesta_ocupado(ocupado)
         return {"status": "update_dispatched"}
 
     elif action == "rollback_bds":
@@ -171,19 +174,19 @@ async def handle_action(action_name: str, request: Request):
                     status_code=409,
                     detail="Hay una instancia externa del servidor en ejecución",
                 )
-        if manager.update_in_progress:
-            return {"status": "already_updating"}
+        ocupado = lifecycle_service.busy_reason()
+        if ocupado is not None:
+            return _respuesta_ocupado(ocupado)
         has_previous, _prev_version = bds_update_service.read_previous_version()
         if not has_previous:
             raise HTTPException(
                 status_code=409,
                 detail="No hay una versión anterior guardada para restaurar",
             )
-        # Reusa el flag update_in_progress: el frontend ya tiene wired el
-        # flujo de "operación en curso" (modal, cierre automatico).
-        manager.update_in_progress = True
-        manager.update_status()
 
+        # Reusa el flag update_in_progress (admisión común "update"): el
+        # frontend ya tiene wired el flujo de "operación en curso" (modal,
+        # cierre automatico).
         def do_rollback():
             # op_lock durante TODO el ciclo: un start durante la reversión
             # arrancaria BDS mientras se reemplazan los binarios.
@@ -196,12 +199,13 @@ async def handle_action(action_name: str, request: Request):
             except Exception as e:
                 manager.add_log(L(f"[Rollback BDS] Error al revertir: {e}", f"[Rollback BDS] Error rolling back: {e}"), "error")
             finally:
+                # update_in_progress lo libera la admisión al volver.
                 manager.op_lock.release()
-                manager.update_in_progress = False
-                manager.update_status()
                 manager.add_log(L("[Rollback BDS] Proceso de reversión finalizado.", "[Rollback BDS] Rollback process finished."), "system")
 
-        threading.Thread(target=do_rollback, daemon=True).start()
+        ocupado = lifecycle_service.dispatch_operation("update", do_rollback)
+        if ocupado is not None:
+            return _respuesta_ocupado(ocupado)
         return {"status": "rollback_dispatched"}
 
     else:

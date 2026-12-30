@@ -27,6 +27,30 @@ def L(es, en):
     return es if os.environ.get("WRAPPER_LANG") == "es" else en
 
 
+# Marcadores de consola del wrapper que la GUI interpreta (respaldo del canal
+# NDJSON en gui_backend/supervisor.py), como (es, en). Fuente UNICA
+# (2026-10-30): el wrapper y el worker los imprimen desde aqui y la GUI los
+# busca desde aqui. Antes cada texto estaba escrito en dos archivos y una
+# regla pedia que coincidieran en ambos idiomas.
+MARCA_BDS_DETENIDO = ("BDS detenido", "BDS stopped")
+MARCA_COMPRESION_INICIADA = (
+    "Iniciando compresion de archivos en proceso separado",
+    "Starting compression in a separate process",
+)
+MARCA_COMPRESION_EXITOSA = ("Compresión exitosa", "Compression successful")
+MARCA_FIN_DE_CICLO = ("Backup finalizado", "Backup finished")
+
+
+def contiene_marca(linea, marca):
+    """True si `linea` contiene `marca` en cualquiera de los dos idiomas."""
+    return marca[0] in linea or marca[1] in linea
+
+
+def texto_marca(marca):
+    """`marca` en el idioma activo (para componerla dentro de un L())."""
+    return L(marca[0], marca[1])
+
+
 def set_lang(lang):
     """Fija el idioma de la consola si es valido. Devuelve True si cambio."""
     if lang in VALID_LANGS:

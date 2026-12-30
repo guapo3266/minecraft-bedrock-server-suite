@@ -12,7 +12,7 @@ import restore_core
 import console_lang
 import server_properties
 import windows_process_guard as wpg
-from zip_safety import CORRUPT_MARKERS
+from zip_safety import is_marked_backup
 
 # Rutas RESUELTAS desde la propia ubicacion del script: cada instalacion
 # restaura SU mundo. (Antes estaban hardcodeadas a "Servidor de Guapo", de
@@ -45,8 +45,6 @@ BACKUP_DIR = _resolve_backup_dir(BASE_DIR)
 # cambio durante la sesion (misma heuristica H3 que auto_backup).
 _IMPORT_TIME_WORLD_DIR = WORLD_DIR
 _IMPORT_TIME_BACKUP_DIR = BACKUP_DIR
-# Marcadores canonicos centralizados en zip_safety (GUI y CLI coinciden)
-_CORRUPT_MARKERS = CORRUPT_MARKERS
 
 
 def get_world_dir(base_dir=None):
@@ -83,7 +81,7 @@ def _list_backup_files(backup_dir):
     """
     return [
         path for path in glob.glob(os.path.join(glob.escape(backup_dir), "auto_backup_*.zip"))
-        if not any(marker in os.path.basename(path) for marker in _CORRUPT_MARKERS)
+        if not is_marked_backup(path)
     ]
 
 

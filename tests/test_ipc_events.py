@@ -71,7 +71,10 @@ def test_emit_event_escribe_ndjson_valido(events_env):
     assert [e["event"] for e in events] == ["wrapper_started", "player_connected"]
     assert events[0]["pid"] == 123 and events[0]["initial_backup"] is True
     assert "ts" in events[0]
-    assert events[1] == {"ts": events[1]["ts"], "event": "player_connected", "name": "Alice", "xuid": "111"}
+    assert events[1] == {"ts": events[1]["ts"], "seq": events[1]["seq"], "event": "player_connected",
+                         "name": "Alice", "xuid": "111"}
+    # seq por proceso (2026-10-30): la GUI descarta duplicados y detecta perdidas.
+    assert events[1]["seq"] == events[0]["seq"] + 1
 
 
 def test_emit_event_falla_en_silencio(monkeypatch, tmp_path):

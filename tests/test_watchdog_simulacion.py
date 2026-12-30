@@ -24,6 +24,7 @@ import gui_backend.services.lifecycle as lifecycle
 import gui_backend.services.watchdog as watchdog
 import gui_backend.services.schedule_config as schedule_config
 import gui_backend.supervisor as supervisor
+from gui_backend.state import manager
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -238,3 +239,45 @@ def test_watchdog_log_de_errores_rate_limitado(monkeypatch):
     watchdog._log_watchdog_error("rama_y", RuntimeError("e3"), t_base + 61)
     assert len(logs) == 2   # pasada la ventana: visible otra vez
     assert "rama_y" in logs[1]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-25
+# ═══════════════════════════════════════════════════════════════════════
+def test_watchdog_tope_de_reintentos(monkeypatch):
+    """Tras WATCHDOG_MAX_CRASH_RESTARTS re-arranques fallidos seguidos el
+    watchdog deja de reintentar (y avisa una sola vez); se rehabilita cuando
+    el servidor se mantiene estable."""
+    from gui_backend import config
+    import gui_backend.services.watchdog as wd
+
+    monkeypatch.setattr(config, "WATCHDOG_MAX_CRASH_RESTARTS", 2)
+    monkeypatch.setattr(wd, "crash_restarts", 0)
+    monkeypatch.setattr(wd, "_crash_restart_cap_notified", False)
+    monkeypatch.setattr(wd, "last_crash_restart_at", 0.0)
+    monkeypatch.setattr(wd, "_backoff_sec", lambda failures: 0)
+    monkeypatch.setattr(manager, "is_running", False)
+    monkeypatch.setattr(manager, "stop_requested", False)
+    monkeypatch.setattr(manager, "start_time", None)
+    logs = []
+    monkeypatch.setattr(manager, "add_log", lambda text, tipo="info": logs.append(text))
+    llamadas = {"n": 0}
+
+    def _fallo():
+        llamadas["n"] += 1
+        return ("error", "fallo simulado")
+
+    monkeypatch.setattr(wd.lifecycle_service, "start_wrapper", _fallo)
+
+    for i in range(6):
+        wd._tick_crash_restart(now=1000.0 + i)
+
+    assert llamadas["n"] == 2, "tras el tope no debe reintentar mas"
+    assert sum("Tope" in t or "cap" in t for t in logs) == 1, "el aviso del tope debe salir una sola vez"
+
+    # Estabilidad del servidor -> contador y aviso se reinician
+    monkeypatch.setattr(manager, "is_running", True)
+    monkeypatch.setattr(manager, "start_time", 1.0)
+    wd._tick_crash_restart(now=100000.0)
+    assert wd.crash_restarts == 0
+    assert wd._crash_restart_cap_notified is False

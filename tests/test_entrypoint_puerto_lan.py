@@ -17,11 +17,17 @@ arranca uvicorn.
 """
 
 import socket
+import re
+import threading
+import time
+import urllib.request
+from pathlib import Path
 
 import pytest
 
 import server_gui_server as sgs
 from gui_backend import security as sec
+import server_gui_server as gui
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -236,3 +242,79 @@ def test_resolver_puerto_no_consulta_mas_alla_del_tope(monkeypatch):
     with pytest.raises(RuntimeError):
         sgs._resolver_puerto(65530, "127.0.0.1")
     assert max(consultados) <= 65535
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L7. Puerto enlazado una sola vez
+# ═══════════════════════════════════════════════════════════════════════
+def _puerto_efimero():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_l7_uvicorn_sirve_en_el_socket_ya_enlazado():
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    app = Starlette(routes=[Route("/", lambda request: PlainTextResponse("ok"))])
+    sock, puerto = gui._resolver_puerto(_puerto_efimero(), "127.0.0.1")
+    try:
+        # Mientras la GUI tiene el socket nadie mas puede tomar el puerto.
+        assert gui._enlazar(puerto, "127.0.0.1") is None
+        servidor = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=puerto, log_level="warning",
+                                                 lifespan="off", ws="none"))
+        hilo = threading.Thread(target=servidor.run, kwargs={"sockets": [sock]}, daemon=True)
+        hilo.start()
+        try:
+            texto, fin = None, time.monotonic() + 15
+            sin_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            while texto is None and time.monotonic() < fin:
+                try:
+                    with sin_proxy.open(f"http://127.0.0.1:{puerto}/", timeout=2) as r:
+                        texto = r.read().decode()
+                except OSError:
+                    time.sleep(0.1)
+            assert texto == "ok"
+        finally:
+            servidor.should_exit = True
+            hilo.join(15)
+    finally:
+        sock.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L16-L20. Lanzadores
+# ═══════════════════════════════════════════════════════════════════════
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_l16_modo_lan_no_salta_de_puerto():
+    import ast
+    from tests import test_reglas_estructurales as _reglas
+
+    bat = (ROOT / "iniciar_gui_lan.bat").read_text(encoding="utf-8")
+    assert re.search(r"(?im)^set GUI_PORT_STRICT=1\s*$", bat)
+    main = _reglas._bloque_main(_reglas._arbol(ROOT / "server_gui_server.py"))
+    assert main is not None
+    lee_strict = any(
+        isinstance(n, ast.Call) and ast.unparse(n.func) == "os.environ.get"
+        and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "GUI_PORT_STRICT"
+        for n in ast.walk(main)
+    )
+    pasa_estricto = any(
+        isinstance(n, ast.Call) and _reglas._nombre_llamado(n) == "_resolver_puerto"
+        and any(kw.arg == "estricto" and isinstance(kw.value, ast.Name) and kw.value.id == "estricto"
+                for kw in n.keywords)
+        for n in ast.walk(main)
+    )
+    assert lee_strict and pasa_estricto
+    ocupado = socket.socket()
+    ocupado.bind(("127.0.0.1", 0))
+    try:
+        with pytest.raises(RuntimeError, match="GUI_PORT"):
+            gui._resolver_puerto(ocupado.getsockname()[1], "127.0.0.1", estricto=True)
+    finally:
+        ocupado.close()

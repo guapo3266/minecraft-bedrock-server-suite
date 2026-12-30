@@ -12,6 +12,9 @@ import pytest
 
 import restore_backup as rb
 import restore_core
+import auto_backup as ab
+import restore_backup
+import windows_process_guard as wpg
 
 
 @pytest.fixture
@@ -177,3 +180,65 @@ def test_cli_swap_fallido_hace_rollback_del_mundo(cli_env, monkeypatch):
 
     _assert_intacto(world)
     assert _restos(world) == [], "el rollback dejo resguardos colgados"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-25 · H6: recuperar residuos antes de restaurar (GUI y CLI)
+# ═══════════════════════════════════════════════════════════════════════
+def test_restore_cli_recupera_residuos_previos(tmp_path, monkeypatch):
+    import restore_backup as rb
+
+    bkp = tmp_path / "backups"
+    bkp.mkdir()
+    zpath = bkp / "auto_backup_x.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("level.dat", b"N")
+
+    monkeypatch.setattr(rb, "BACKUP_DIR", str(bkp))
+    monkeypatch.setattr(rb, "_server_is_running", lambda: False)
+    monkeypatch.setattr(rb, "get_world_dir", lambda base_dir=None: str(tmp_path / "worlds" / "Mundo"))
+
+    llamadas = {"n": 0}
+
+    def _recover():
+        llamadas["n"] += 1
+        return []
+
+    monkeypatch.setattr(ab, "recover_interrupted_restores", _recover)
+    monkeypatch.setattr(rb.restore_core, "restore_from_zip", lambda *a, **k: str(zpath))
+    respuestas = iter(["1", "SI", ""])
+    monkeypatch.setattr("builtins.input", lambda *a, **k: next(respuestas, ""))
+
+    rb.list_and_restore()
+
+    assert llamadas["n"] == 1, "la CLI debe recuperar residuos antes de restaurar"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-20 · 8. CLI de restauracion: el wrapper vivo veta aunque BDS no corra
+# ═══════════════════════════════════════════════════════════════════════
+def test_cli_no_restaura_con_el_wrapper_vivo_sin_bds(monkeypatch):
+    if restore_backup.psutil is None:
+        pytest.skip("sin psutil la CLI ya aborta (fail-closed)")
+    monkeypatch.setattr(restore_backup.psutil, "process_iter", lambda attrs: [])
+    monkeypatch.setattr(restore_backup, "_wrapper_holds_mutex", lambda: True)
+
+    assert restore_backup._server_is_running() is True
+
+
+def test_cli_sonda_del_wrapper_usa_el_mutex_de_la_instalacion(monkeypatch):
+    vistos = []
+    monkeypatch.setattr(restore_backup.wpg, "mutex_held_by_other",
+                        lambda nombre: vistos.append(nombre) or False)
+
+    assert restore_backup._wrapper_holds_mutex() is False
+    assert vistos == [wpg.wrapper_mutex_name(restore_backup.BASE_DIR)]
+
+
+def test_cli_sonda_del_wrapper_fail_closed(monkeypatch):
+    def sonda_rota(_nombre):
+        raise OSError("sin acceso")
+
+    monkeypatch.setattr(restore_backup.wpg, "mutex_held_by_other", sonda_rota)
+
+    assert restore_backup._wrapper_holds_mutex() is True

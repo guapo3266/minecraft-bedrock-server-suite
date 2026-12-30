@@ -73,6 +73,12 @@ class ServerManager:
         # con False el parseo de stdout de supervisor sigue siendo autoritativo).
         self.events_file = None
         self.events_alive = False
+        # Sesion actual del wrapper (gui_backend.session.WrapperSession, la
+        # crea supervisor._open_session). wrapper_exit_event y
+        # server_stopped_event publican sus eventos; sigue apuntando a la
+        # ultima sesion despues de cerrarse (sus eventos tardios, como el
+        # backup final, todavia le pertenecen).
+        self.session = None
         # True mientras el wrapper hace su backup inicial ANTES de lanzar BDS
         # (wrapper_started con initial_backup=True y aun sin bds_launched): en
         # esa ventana no lee stdin y un 'stop' espera en la tuberia hasta que

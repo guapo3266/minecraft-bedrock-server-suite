@@ -10,12 +10,14 @@ import os
 import re
 import shutil
 import zipfile
+from pathlib import Path
 
 import pytest
 
 import auto_backup
 from gui_backend import backup_location as bl
 import restore_backup
+from gui_backend.services import backups as backups_service
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -380,3 +382,136 @@ def test_el_script_del_antivirus_lee_el_mismo_ajuste():
         ps1 = fh.read()
     assert "data\\backup_location.json" in ps1
     assert f"$location.{bl.SETTING_KEY}" in ps1
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · M7. Carpeta de backups con dueno
+# ═══════════════════════════════════════════════════════════════════════
+def _arbol(base, archivos):
+    for rel, data in archivos.items():
+        path = Path(base) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def _inst(tmp_path, *partes):
+    base = tmp_path.joinpath(*partes)
+    _arbol(base, {"worlds/W/level.dat": b"LEVEL", "server.properties": b"level-name=W\n"})
+    return str(base)
+
+
+def _backup_en(base, monkeypatch):
+    """create_backup real; la carpeta la resuelve backup_location (sin parche)."""
+    monkeypatch.setattr(auto_backup, "BASE_DIR", base)
+    monkeypatch.setattr(auto_backup, "WORLD_DIR", os.path.join(base, "worlds", "W"))
+    monkeypatch.setattr(auto_backup, "WORLD_PARENT_DIR", os.path.join(base, "worlds"))
+    zip_path = auto_backup.create_backup("manual")
+    assert zip_path
+    return zip_path
+
+
+def _dueno(carpeta):
+    return json.loads(Path(carpeta, bl.OWNER_FILE).read_text(encoding="utf-8"))
+
+
+def _id(base):
+    return json.loads(Path(bl.identity_path(base)).read_text(encoding="utf-8"))["id"]
+
+
+def test_m7_dos_instalaciones_con_el_mismo_nombre_no_comparten_carpeta(tmp_path, monkeypatch):
+    a = _inst(tmp_path, "Survival", "Suite")
+    b = _inst(tmp_path, "Creative", "Suite")
+    raiz = str(tmp_path / "Respaldos")
+    comun = os.path.join(raiz, "Suite")
+
+    assert bl.save_root(a, raiz) == comun
+    zip_a = _backup_en(a, monkeypatch)
+    assert os.path.dirname(zip_a) == comun
+    assert _dueno(comun) == {"id": _id(a), "path": a}
+
+    carpeta_b = bl.save_root(b, raiz)
+    assert carpeta_b == os.path.join(raiz, "Suite-" + _id(b)[:8])
+    zip_b = _backup_en(b, monkeypatch)
+    assert os.path.dirname(zip_b) == carpeta_b
+    assert _dueno(carpeta_b)["path"] == b
+    assert bl.describe(b)["shared_name"] is True and bl.describe(b)["backup_dir"] == carpeta_b
+    assert bl.describe(a)["shared_name"] is False
+    # Cada instalacion lista (y rota) solo lo suyo.
+    for base, propio in ((a, zip_a), (b, zip_b)):
+        monkeypatch.setattr(auto_backup, "BASE_DIR", base)
+        assert backups_service._list_backup_files(auto_backup.get_backup_dir()) == [propio]
+
+
+def test_m7_mover_la_instalacion_conserva_su_carpeta(tmp_path, monkeypatch):
+    a = _inst(tmp_path, "x", "Suite")
+    raiz = str(tmp_path / "Respaldos")
+    carpeta = bl.save_root(a, raiz)
+    _backup_en(a, monkeypatch)
+    movida = str(tmp_path / "y" / "Suite")
+    os.makedirs(os.path.dirname(movida))
+    shutil.move(a, movida)
+
+    assert bl.resolve_backup_dir(movida) == carpeta
+    _backup_en(movida, monkeypatch)
+    assert _dueno(carpeta)["path"] == movida  # el dueno sigue a la instalacion
+
+
+def test_m7_una_copia_de_la_instalacion_recibe_carpeta_propia(tmp_path, monkeypatch):
+    a = _inst(tmp_path, "x", "Suite")
+    raiz = str(tmp_path / "Respaldos")
+    carpeta = bl.save_root(a, raiz)
+    _backup_en(a, monkeypatch)
+    copia = str(tmp_path / "y" / "Suite")
+    shutil.copytree(a, copia)
+
+    carpeta_copia = bl.resolve_backup_dir(copia)
+
+    assert _id(copia) != _id(a)
+    assert carpeta_copia == os.path.join(raiz, "Suite-" + _id(copia)[:8])
+    assert bl.resolve_backup_dir(a) == carpeta
+
+
+def test_m7_borrar_data_no_cambia_la_carpeta(tmp_path, monkeypatch):
+    a = _inst(tmp_path, "x", "Suite")  # carpeta predeterminada: el ajuste no esta en data/
+    _backup_en(a, monkeypatch)
+    carpeta = bl.resolve_backup_dir(a)
+    shutil.rmtree(os.path.join(a, "data"))
+
+    assert bl.resolve_backup_dir(a) == carpeta  # el dueno coincide por la ruta
+    _backup_en(a, monkeypatch)
+    assert _dueno(carpeta)["id"] == _id(a)  # y adopta la identidad nueva
+
+
+def test_m7_un_backup_fallido_no_reclama_la_carpeta(tmp_path, monkeypatch):
+    # Hallado al validar: el worker de un test corre en otro proceso (sin los
+    # guards de conftest) y un backup que fallaba ya reclamaba la carpeta.
+    a = _inst(tmp_path, "x", "Suite")
+    monkeypatch.setattr(auto_backup, "BASE_DIR", a)
+    monkeypatch.setattr(auto_backup, "WORLD_DIR", os.path.join(a, "worlds", "W"))
+    monkeypatch.setattr(auto_backup, "WORLD_PARENT_DIR", os.path.join(a, "worlds"))
+
+    with pytest.raises(auto_backup.SnapshotDesyncError):
+        auto_backup.create_backup("periodico", file_snapshot=[("level.dat", 5), ("db/borrado.ldb", 3)])
+
+    assert not os.path.exists(os.path.join(bl.resolve_backup_dir(a), bl.OWNER_FILE))
+    assert not os.path.exists(bl.identity_path(a))
+
+
+@pytest.fixture
+def mundo_aislado(tmp_path, monkeypatch):
+    """create_backup sobre una instalacion en tmp con carpeta de backups fija."""
+    base = tmp_path / "inst" / "Srv"
+    mundo = base / "worlds" / "W"
+    _arbol(mundo, {"level.dat": b"LEVEL" * 10})
+    bk = tmp_path / "bk"
+    monkeypatch.setattr(auto_backup, "BASE_DIR", str(base))
+    monkeypatch.setattr(auto_backup, "WORLD_DIR", str(mundo))
+    monkeypatch.setattr(auto_backup, "WORLD_PARENT_DIR", str(base / "worlds"))
+    monkeypatch.setattr(auto_backup, "BACKUP_DIR", str(bk))
+    return base, mundo, bk
+
+
+def test_m7_una_carpeta_parcheada_no_se_reclama(mundo_aislado):
+    _base, _mundo, bk = mundo_aislado
+    assert auto_backup.create_backup("manual")
+    assert not (bk / bl.OWNER_FILE).exists()

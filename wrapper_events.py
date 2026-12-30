@@ -19,6 +19,9 @@ _events_file_path = None
 # creaba su propio NDJSON de una linea (regresion verificada 2026-08-28:
 # decenas de archivos por boot en iniciar_servidor.bat).
 _standalone_suffix = None
+# Numero de secuencia del ultimo evento emitido por este proceso (ver
+# _emit_event): la GUI descarta duplicados y detecta eventos perdidos.
+_seq = 0
 
 
 def _events_path():
@@ -48,47 +51,68 @@ def _rotate_old_events():
         pass
 
 
+def _close_handle_locked():
+    """Cierra y olvida el handle actual (llamar con _events_lock)."""
+    global _events_handle, _events_file_path
+    try:
+        if _events_handle is not None:
+            _events_handle.close()
+    except Exception:
+        pass
+    _events_handle = None
+    _events_file_path = None
+
+
+def _write_line_locked(texto):
+    """Abre (o reabre) el canal y escribe `texto` con flush + fsync."""
+    global _events_handle, _events_file_path
+    desired_path = _events_path()
+    if _events_handle is None or _events_file_path != desired_path:
+        _close_handle_locked()
+        _events_file_path = desired_path
+        os.makedirs(os.path.dirname(_events_file_path), exist_ok=True)
+        _events_handle = open(_events_file_path, "a", encoding="utf-8")
+    _events_handle.write(texto)
+    _events_handle.flush()
+    try:
+        os.fsync(_events_handle.fileno())
+    except Exception:
+        pass
+
+
 def _emit_event(event, **data):
     """Escribe un evento JSON de una linea (append + flush + fsync, bajo lock).
 
-    El emisor nunca debe tumbar el wrapper: cualquier fallo se ignora y el
-    handle se resetea para reintentar en el proximo evento. Detecta cambio de
-    WRAPPER_EVENTS_FILE en runtime (p. ej. tests que cambian env) y reabre.
+    El emisor nunca debe tumbar el wrapper: cualquier fallo se ignora. Detecta
+    cambio de WRAPPER_EVENTS_FILE en runtime (p. ej. tests que cambian env) y
+    reabre.
+
+    Cada evento lleva `seq` (1, 2, 3... por proceso) y, si la escritura falla,
+    se reintenta UNA vez en el acto con el handle reabierto (2026-10-30; antes
+    el evento se perdia y solo el siguiente reabria). El reintento empieza con
+    un salto de linea, por si el intento fallido dejo un fragmento, y conserva
+    el `seq`: si el primer intento si llego al archivo, el lector de la GUI
+    descarta el duplicado y, si falta un `seq`, sabe que se perdio un evento.
     """
-    global _events_handle, _events_file_path
+    global _seq
     try:
         with _events_lock:
-            desired_path = _events_path()
-            if _events_handle is None or _events_file_path != desired_path:
-                if _events_handle is not None:
-                    try:
-                        _events_handle.close()
-                    except Exception:
-                        pass
-                    _events_handle = None
-                _events_file_path = desired_path
-                os.makedirs(os.path.dirname(_events_file_path), exist_ok=True)
-                _events_handle = open(_events_file_path, "a", encoding="utf-8")
-            payload = {"ts": int(time.time() * 1000), "event": event}
+            _seq += 1
+            payload = {"ts": int(time.time() * 1000), "seq": _seq, "event": event}
             payload.update(data)
-            _events_handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            _events_handle.flush()
-            try:
-                os.fsync(_events_handle.fileno())
-            except Exception:
-                pass
+            linea = json.dumps(payload, ensure_ascii=False) + "\n"
+            for intento in range(2):
+                try:
+                    _write_line_locked(("\n" if intento else "") + linea)
+                    return
+                except Exception:
+                    _close_handle_locked()
     except Exception:
-        try:
-            if _events_handle is not None:
-                _events_handle.close()
-        except Exception:
-            pass
-        _events_handle = None
-        _events_file_path = None
+        pass
 
 
 def _reset_events_for_tests():
-    global _events_handle, _events_file_path, _standalone_suffix
+    global _events_handle, _events_file_path, _standalone_suffix, _seq
     with _events_lock:
         if _events_handle is not None:
             try:
@@ -98,3 +122,4 @@ def _reset_events_for_tests():
         _events_handle = None
         _events_file_path = None
         _standalone_suffix = None
+        _seq = 0

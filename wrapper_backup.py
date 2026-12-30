@@ -1,9 +1,9 @@
 """Ciclo de backup caliente y worker de compresion del wrapper."""
 
-import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import auto_backup
@@ -11,7 +11,13 @@ import wrapper_events
 import wrapper_state as wstate
 import windows_process_guard as wpg
 
-from console_lang import L
+from console_lang import (
+    L,
+    MARCA_COMPRESION_EXITOSA,
+    MARCA_COMPRESION_INICIADA,
+    MARCA_FIN_DE_CICLO,
+    texto_marca,
+)
 
 
 _command_sender = None
@@ -100,7 +106,7 @@ class _FileCancelEvent:
 
 
 def _force_kill_compress_process(proc):
-    """Mata el proceso de compresion y reemplaza el lock IPC."""
+    """Mata el proceso de compresion y reemplaza el lock intra-proceso (NamedMutex cubre inter-proceso)."""
     if not proc or not proc.is_alive():
         return
 
@@ -116,7 +122,7 @@ def _force_kill_compress_process(proc):
         except Exception as e:
             print(L(f"[Wrapper] Error forzando kill del proceso de compresión: {e}", f"[Wrapper] Error forcing kill of compression process: {e}"))
 
-        wstate.backup_ipc_lock = multiprocessing.Lock()
+        wstate.backup_ipc_lock = threading.Lock()
         wstate.active_compress_process = None
 
         # El worker muerto pudo dejar un .tmp a medias; se limpia ya, pero
@@ -193,7 +199,8 @@ def execute_backup_worker(file_snapshot=None, cancel_event=None):
     # borraban, la excepcion inesperada no).
     _snap_path = _marker = _result = None
     try:
-        print(L("[Worker] Iniciando compresion de archivos en proceso separado (subprocess)...", "[Worker] Starting compression in a separate process (subprocess)..."))
+        marca = texto_marca(MARCA_COMPRESION_INICIADA)
+        print(L(f"[Worker] {marca} (subprocess)...", f"[Worker] {marca} (subprocess)..."))
         wrapper_events._emit_event(
             "backup_compress_started",
             files=len(file_snapshot) if file_snapshot else 0,
@@ -324,7 +331,8 @@ def execute_backup_worker(file_snapshot=None, cancel_event=None):
                 mark_corrupt_zip(result["zip"], "POSIBLEMENTE_CORRUPTO")
         else:
             if result["zip"]:
-                print(L("[Worker] Compresión exitosa. Reanudando escritura (save resume)...", "[Worker] Compression successful. Resuming writes (save resume)..."))
+                marca = texto_marca(MARCA_COMPRESION_EXITOSA)
+                print(L(f"[Worker] {marca}. Reanudando escritura (save resume)...", f"[Worker] {marca}. Resuming writes (save resume)..."))
                 outcome = "success"
                 wrapper_events._emit_event("backup_ok", zip=result["zip"])
             else:
@@ -377,7 +385,7 @@ def execute_backup_worker(file_snapshot=None, cancel_event=None):
             wstate.active_compress_process = None
     finally:
         # Marcador de FIN incondicional del ciclo de compresion.
-        print(L("[Worker] Backup finalizado", "[Worker] Backup finished"))
+        print("[Worker] " + texto_marca(MARCA_FIN_DE_CICLO))
         wrapper_events._emit_event("backup_finished", outcome=outcome)
         # Limpieza incondicional de los temporales del ciclo (snapshot/cancel
         # marker/resultado) en %TEMP%: exito, timeout, watchdog, launch_error

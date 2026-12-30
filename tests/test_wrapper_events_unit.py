@@ -5,6 +5,7 @@ import os
 import time
 
 import wrapper_events as we
+import wrapper_events
 
 
 def test_rotate_borra_viejos_y_conserva_recientes(tmp_path, monkeypatch):
@@ -86,3 +87,49 @@ def test_events_path_standalone_es_estable(tmp_path, monkeypatch):
         assert primero.endswith(".ndjson")
     finally:
         we._reset_events_for_tests()
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-08-28 · H1 — un archivo de eventos por proceso en modo standalone
+# ═══════════════════════════════════════════════════════════════════════
+def test_events_standalone_un_archivo_por_proceso(monkeypatch, tmp_path):
+    """Sin WRAPPER_EVENTS_FILE (iniciar_servidor.bat), N eventos -> 1 archivo
+    con N lineas. Pre-fix: N archivos de 1 linea (ruta aleatoria por emit)."""
+    monkeypatch.delenv("WRAPPER_EVENTS_FILE", raising=False)
+    evdir = tmp_path / "ev"
+    evdir.mkdir()
+    monkeypatch.setattr(wrapper_events, "EVENTS_DIR", str(evdir))
+    wrapper_events._reset_events_for_tests()
+    try:
+        for i in range(5):
+            wrapper_events._emit_event("player_connected", name="P%d" % i, xuid=str(i))
+        files = list(evdir.iterdir())
+        assert len(files) == 1, (
+            "standalone creo %d archivos de eventos (esperado 1): %s"
+            % (len(files), [f.name for f in files])
+        )
+        lineas = [ln for ln in files[0].read_text(encoding="utf-8").splitlines() if ln]
+        assert len(lineas) == 5
+        assert [json.loads(ln)["event"] for ln in lineas] == ["player_connected"] * 5
+    finally:
+        wrapper_events._reset_events_for_tests()
+
+
+def test_events_reset_for_tests_limpia_cache_standalone(monkeypatch, tmp_path):
+    """El reset de tests debe descartar el sufijo cacheado: dos 'boots'
+    simulados (reset en medio) usan archivos distintos, no el mismo handle."""
+    monkeypatch.delenv("WRAPPER_EVENTS_FILE", raising=False)
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir(); b.mkdir()
+    wrapper_events._reset_events_for_tests()
+    monkeypatch.setattr(wrapper_events, "EVENTS_DIR", str(a))
+    wrapper_events._emit_event("x")
+    wrapper_events._reset_events_for_tests()
+    monkeypatch.setattr(wrapper_events, "EVENTS_DIR", str(b))
+    wrapper_events._emit_event("y")
+    try:
+        assert len(list(a.iterdir())) == 1
+        assert len(list(b.iterdir())) == 1, "el segundo boot reutilizo el path del primero"
+    finally:
+        wrapper_events._reset_events_for_tests()

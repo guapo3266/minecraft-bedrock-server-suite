@@ -12,10 +12,12 @@ import hashlib
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import addon_inventory as ai
+import addon_inventory
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURE = os.path.join(RAIZ, "tests", "fixtures", "addons_payload.json")
@@ -1013,3 +1015,74 @@ def test_filter_payload_mundo_y_tipo_descarta_diagnosticos_ajenos(payload_fixtur
 def test_filter_payload_tipo_desconocido_no_filtra(payload_fixture):
     vista = ai.filter_payload(payload_fixture, kind="inexistente")
     assert _ids(vista) == _ids(payload_fixture)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L21. Diagnostico de tipo cruzado y filtro por tipo (espejo de addonsLogic.js)
+# ═══════════════════════════════════════════════════════════════════════
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _arbol(base, archivos):
+    for rel, data in archivos.items():
+        path = Path(base) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+FIXTURE_TIPO_CRUZADO = ROOT / "tests" / "fixtures" / "addons_tipo_cruzado.json"
+
+
+def _instalacion_tipo_cruzado(base):
+    """La instalacion con la que se genero el fixture (BP listado como recurso)."""
+    def manifiesto(uuid, nombre, tipo):
+        return json.dumps({
+            "format_version": 2,
+            "header": {"name": nombre, "description": nombre, "uuid": uuid,
+                       "version": [1, 0, 0], "min_engine_version": [1, 20, 0]},
+            "modules": [{"type": tipo, "uuid": uuid[:-1] + "9", "version": [1, 0, 0]}]}, indent=2).encode()
+
+    _arbol(base, {
+        "server.properties": b"level-name=Alfa\nserver-port=19132\n",
+        "worlds/Alfa/level.dat": b"level",
+        "behavior_packs/BP/manifest.json": manifiesto(UUID_A, "BP", "data"),
+        "resource_packs/RP/manifest.json": manifiesto(UUID_B, "RP", "resources"),
+        "worlds/Alfa/world_behavior_packs.json": b"[]",
+        "worlds/Alfa/world_resource_packs.json": json.dumps([
+            {"pack_id": UUID_A, "version": [1, 0, 0]}, {"pack_id": UUID_B, "version": [1, 0, 0]}]).encode(),
+    })
+    (base / "worlds" / "Alfa" / "behavior_packs").mkdir()
+    (base / "worlds" / "Alfa" / "resource_packs").mkdir()
+
+
+def _proyeccion(payload):
+    return (
+        [(d["code"], d["scope"], d["pack"], d["world"]) for d in payload["diagnostics"]],
+        [(r["pack_id"], r["kind"], r["status"]) for w in payload["worlds"] for r in w["references"]],
+        [(p["id"], p["kind"], p["scope"]) for p in payload["packs"]],
+    )
+
+
+def test_l21_el_fixture_es_lo_que_produce_el_analizador(tmp_path):
+    """El fixture (generado con analyze_addons sobre esta misma instalacion y
+    base_dir anonimizado) no puede quedar desfasado del analizador en lo que
+    deciden los filtros."""
+    _instalacion_tipo_cruzado(tmp_path)
+    real = addon_inventory.analyze_addons(str(tmp_path))
+    fixture = json.loads(FIXTURE_TIPO_CRUZADO.read_text(encoding="utf-8"))
+    assert _proyeccion(real) == _proyeccion(fixture)
+    assert ("WORLD_REF_KIND_MISMATCH", "resource", "behavior_packs/BP", "Alfa") in _proyeccion(real)[0]
+
+
+def test_l21_filtro_por_tipo_conserva_el_diagnostico_de_tipo_cruzado():
+    payload = json.loads(FIXTURE_TIPO_CRUZADO.read_text(encoding="utf-8"))
+
+    def codigos(**filtro):
+        return [d["code"] for d in addon_inventory.filter_payload(payload, **filtro)["diagnostics"]]
+
+    # Mismas expectativas que gui_frontend/tests/addons.test.js (mismo fixture).
+    assert codigos(kind="resource") == ["WORLD_REF_KIND_MISMATCH", "SCOPE_ROOT_MISSING"]
+    assert codigos(world="Alfa", kind="resource") == ["WORLD_REF_KIND_MISMATCH", "SCOPE_ROOT_MISSING"]
+    assert codigos(kind="behavior") == ["SCOPE_ROOT_MISSING"]
+    vista = addon_inventory.filter_payload(payload, kind="resource")
+    assert [r["status"] for r in vista["worlds"][0]["references"]] == ["kind_mismatch", "resolved"]

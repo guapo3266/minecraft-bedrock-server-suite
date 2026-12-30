@@ -18,6 +18,8 @@ import server_gui_server as gui
 import gui_backend.config as config
 import gui_backend.supervisor as supervisor
 import gui_backend.services.players as players_service
+from gui_backend.services import history
+from gui_backend.state import manager
 
 
 def _reset_manager_state():
@@ -216,3 +218,42 @@ def test_run_wrapper_thread_registra_xuid(monkeypatch, tmp_path):
     assert registry["Alice"]["xuid"] == "111"
     # players_online se limpia en el finally del hilo (wrapper terminado)
     assert gui.manager.players_online == set()
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L8. Sesiones de jugadores al terminar el wrapper
+# ═══════════════════════════════════════════════════════════════════════
+class _Stdout:
+    def __init__(self, lineas):
+        self._lineas = list(lineas)
+
+    def readline(self):
+        return self._lineas.pop(0) if self._lineas else ""
+
+
+class _ProcFalso:
+    def __init__(self, lineas):
+        self.stdout = _Stdout(lineas)
+
+    def wait(self):
+        return 0
+
+
+def test_l8_jugadores_conectados_salen_con_la_sesion_del_wrapper(monkeypatch, tmp_path):
+    monkeypatch.setattr(supervisor, "KNOWN_PLAYERS_PATH", str(tmp_path / "known_players.json"))
+    for attr, valor in (("events_alive", False), ("wrapper_process", None), ("is_running", True)):
+        monkeypatch.setattr(manager, attr, valor)
+    manager.players_online.clear()
+    manager.players_xuid.clear()
+    history.start()
+
+    # Sesion 1: BDS cae con Alice dentro (sin linea de desconexion).
+    supervisor.run_wrapper_thread(_ProcFalso(["[INFO] Player connected: Alice, xuid: 111", ""]))
+    # Sesion 2: vuelve a entrar y sale con normalidad.
+    supervisor.run_wrapper_thread(_ProcFalso([
+        "[INFO] Player connected: Alice, xuid: 111", "[INFO] Player disconnected: Alice, xuid: 111", ""]))
+
+    sesiones = history.query_sessions(1)["sessions"]
+    assert len(sesiones) == 2  # antes la reconexion reutilizaba la sesion abierta
+    assert all(s["player"] == "Alice" and s["ended_ts"] is not None for s in sesiones)
+    assert manager.players_online == set()

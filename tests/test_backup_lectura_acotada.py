@@ -14,10 +14,13 @@ entrada de _write_server_packs son identicos a los del relpath por archivo.
 import io
 import os
 import zipfile
+import threading
+import time
 
 import pytest
 
 import auto_backup as ab
+import auto_backup
 
 
 class _CancelTrasLecturas:
@@ -181,3 +184,66 @@ def test_arcnames_de_packs_identicos_al_relpath_por_archivo(tmp_path, monkeypatc
         assert total == sum(len(v) for v in arbol.values())
         for rel, datos in arbol.items():
             assert zf.read(ab._PACK_ZIP_PREFIX + rel) == datos
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión de agosto de 2026 · F3: lectura snapshot sin tope de RAM por archivo
+# ═══════════════════════════════════════════════════════════════════════
+def _fake_env(monkeypatch, tmp_path):
+    """Mundo y directorio de backups falsos (mismo patron que el resto de la suite)."""
+    fake_world = os.path.join(str(tmp_path), "worlds", "Mundo")
+    fake_bkp = os.path.join(str(tmp_path), "backups")
+    os.makedirs(fake_world)
+    os.makedirs(fake_bkp)
+    monkeypatch.setattr(auto_backup, "WORLD_DIR", fake_world)
+    monkeypatch.setattr(auto_backup, "BACKUP_DIR", fake_bkp)
+    monkeypatch.setattr(auto_backup, "BASE_DIR", str(tmp_path))
+    return fake_world, fake_bkp
+
+
+def _write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def test_lectura_snapshot_streaming_pico_ram_constante(monkeypatch, tmp_path):
+    """CORREGIDO (F3): la copia es en streaming por chunks; un archivo de
+    128MB ya no dispara un pico de RAM de 128MB (el pico debe ser < 64MB)."""
+    import psutil
+
+    fake_world, fake_bkp = _fake_env(monkeypatch, tmp_path)
+    big = os.path.join(fake_world, "big.bin")
+    with open(big, "wb") as f:
+        chunk = b"\x00" * (1024 * 1024)
+        for _ in range(128):
+            f.write(chunk)
+    size = os.path.getsize(big)
+    _write(os.path.join(fake_world, "level.dat"), b"L" * 100)
+    snapshot = [("level.dat", 100), ("big.bin", size)]
+
+    proc = psutil.Process(os.getpid())
+    rss0 = proc.memory_info().rss
+    peak = {"rss": rss0}
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            r = proc.memory_info().rss
+            if r > peak["rss"]:
+                peak["rss"] = r
+            time.sleep(0.01)
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    try:
+        result = auto_backup.create_backup("mem_test", file_snapshot=snapshot)
+    finally:
+        stop.set()
+        t.join()
+    assert result, "el backup debio completarse"
+    delta = peak["rss"] - rss0
+    assert delta < 64 * 1024 * 1024, (
+        "pico de RAM %d MB: la copia deberia ser streaming, no cargar el "
+        "archivo entero (128MB)" % (delta // (1024 * 1024))
+    )

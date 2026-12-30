@@ -3,29 +3,25 @@ import datetime
 import errno
 import zipfile
 import glob
-import multiprocessing
+import threading
 import shutil
 import re
 
 from gui_backend import backup_location
 import windows_process_guard as wpg
 from console_lang import L
-from zip_safety import CORRUPT_MARKERS
+from zip_safety import is_marked_backup
 import zip_safety as _zip_safety
 import restore_core
 import server_properties
-
-# Alias historico para compatibilidad (tests y consumidores siguen
-# importando CORRUPT_MARKERS desde aqui; la lista canonica vive en
-# zip_safety, fuente unica anti-drift).
-_CORRUPT_MARKERS = CORRUPT_MARKERS
 
 # Constantes centralizadas en zip_safety (fuente unica anti-drift)
 SERVER_PACK_DIRS = _zip_safety.SERVER_PACK_DIRS
 _PACK_ZIP_PREFIX = _zip_safety.PACK_ZIP_PREFIX
 
-# Lock por defecto (multiprocessing safe)
-_backup_lock = multiprocessing.Lock()
+# Lock por defecto intra-proceso (la exclusion inter-proceso la garantiza
+# windows_process_guard.NamedMutex BDS_Backup_<hash>).
+_backup_lock = threading.Lock()
 
 # Configuracion (resuelta dinamicamente)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -399,7 +395,7 @@ def create_backup(trigger_name="auto", file_snapshot=None, cancel_event=None, wa
       Si se provee, SOLO se leen y copian esos archivos hasta esa cantidad exacta de bytes (Protocolo Bedrock Nativo).
       Si es None, se realiza un backup tradicional escaneando el mundo.
     - wait_lock_timeout_sec: Segundos a esperar si ya hay un backup en curso antes de abortar.
-    - external_lock: Instancia IPC de lock (multiprocessing.Lock) compartida con el proceso principal.
+    - external_lock: Lock intra-proceso opcional (threading.Lock); la exclusion inter-proceso la garantiza NamedMutex.
     """
     inst_hash = wpg.get_installation_hash(BASE_DIR)
     ipc_mutex = wpg.NamedMutex(f"BDS_Backup_{inst_hash}")
@@ -476,7 +472,7 @@ def create_backup(trigger_name="auto", file_snapshot=None, cancel_event=None, wa
         if os.path.abspath(zip_filepath) != os.path.join(
             os.path.abspath(backup_dir), os.path.basename(zip_filepath)
         ):
-            raise RuntimeError(L(f"Nombre de backup invalido after sanitizing: {trigger_name!r}", f"Invalid backup name after sanitizing: {trigger_name!r}"))
+            raise RuntimeError(L(f"Nombre de backup invalido tras sanear: {trigger_name!r}", f"Invalid backup name after sanitizing: {trigger_name!r}"))
         tmp_filepath = zip_filepath + ".tmp"
 
         print(L(f"[*] Creando copia de seguridad comprimida ({trigger_name})...", f"[*] Creating compressed backup ({trigger_name})..."))
@@ -788,7 +784,6 @@ def rotate_backups(now=None):
     if now is None:
         now = datetime.datetime.now()
     active_backup_dir = get_backup_dir()
-    excluded_markers = CORRUPT_MARKERS
     # Sin glob.escape, una carpeta como "D:\Respaldos [HDD]" no devolvia
     # ningun ZIP y la rotacion no borraba nunca: el disco se llenaba (2026-10-21).
     backups = glob.glob(os.path.join(glob.escape(active_backup_dir), "auto_backup_*.zip"))
@@ -809,10 +804,7 @@ def rotate_backups(now=None):
     keepers = set()
 
     # Solo los backups NO marcados compiten por las capas 1 y 2.
-    unmarked = [
-        b for b in backup_data
-        if not any(marker in os.path.basename(b['path']) for marker in excluded_markers)
-    ]
+    unmarked = [b for b in backup_data if not is_marked_backup(b['path'])]
 
     # Capa 1: Retener los N más recientes
     recent_keepers = unmarked[:MAX_RECENT_BACKUPS]
@@ -836,7 +828,7 @@ def rotate_backups(now=None):
     # Las fechas futuras (age negativo) tambien se conservan, igual que en
     # la capa 2.
     for b in backup_data:
-        if any(marker in os.path.basename(b['path']) for marker in excluded_markers):
+        if is_marked_backup(b['path']):
             age_days = (now.date() - b['dt'].date()).days
             if age_days < CORRUPT_BACKUP_RETENTION_DAYS:
                 keepers.add(b['path'])

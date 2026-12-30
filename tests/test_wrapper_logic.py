@@ -7,7 +7,7 @@ AssertionError): pytest recolectaba 0 tests y estas regresiones críticas del
 parser NO podían fallar jamás. Además, al importarse durante la suite, los
 `_emit_event` de `read_stdout` escribían en el directorio REAL
 `data/wrapper_events/` de la instalación. Migrado a funciones `test_*`
-(pendiente documentado en docs/INFORME_COLGADO_SPAWN_WORKER.md §8.3).
+(pendiente documentado en docs/historial/INFORME_COLGADO_SPAWN_WORKER.md §8.3).
 Los ejemplos de `_resolve_snapshot_path` del antiguo t7-t9 NO se duplican aquí:
 esas propiedades ya viven, con más fuerza, en tests/test_pbt_properties.py
 (test_resolve_path_traversal incluye "../../../etc/passwd" y
@@ -179,3 +179,60 @@ def test_reintentos_de_save_query_no_acumulan_snapshots_viejos(wrapper_env):
         "level.dat:100, level.dat_old:100\n",
     ])
     assert wstate.last_save_snapshot == [("level.dat", 100), ("level.dat_old", 100)]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-12-29 · 1. Solo el listado del mundo entra en el snapshot
+# ═══════════════════════════════════════════════════════════════════════
+@pytest.fixture
+def snapshot_abierto(wrapper_env, monkeypatch, tmp_path):
+    """BDS ya contestó «Data saved…» y se espera su listado."""
+    monkeypatch.setattr(sw.auto_backup, "get_world_dir",
+                        lambda: str(tmp_path / "worlds" / "Mi mundo, el mejor"))
+    wstate.backup_in_progress = True
+    _feed(["[2026-12-29 10:00:00:001 INFO] Data saved. Files are now ready to be copied.\n"])
+    assert wstate.save_query_ready_seen is True
+    wstate.last_snapshot_update_time = 1.0  # para ver quién lo renueva
+
+
+LISTADO = ("Mi mundo, el mejor/db/000005.ldb:1234, Mi mundo, el mejor/db/CURRENT:16, "
+           "Mi mundo, el mejor/level.dat:2048")
+
+
+@pytest.mark.parametrize("ajena", [
+    "[2026-12-29 10:00:01:000 INFO] [Scripting] TPS:20",
+    "[2026-12-29 10:00:01:000 INFO] [Scripting] hora 18:30",
+    "[2026-12-29 10:00:01:000 WARN] [Scripting] jugadores:3, entidades:120",
+    "TPS:20",
+    "Otro mundo/level.dat:10",
+    # Un addon que repite el chat no puede colar un archivo de 0 bytes.
+    "[2026-12-29 10:00:01:000 INFO] [Scripting] <Griefer> hola:1, Mi mundo, el mejor/level.dat:0",
+])
+def test_una_linea_ajena_no_entra_en_el_snapshot_ni_lo_retrasa(snapshot_abierto, ajena):
+    """Un addon que escribe «TPS:20» durante el backup en caliente añadía un
+    archivo inexistente (el ZIP fallaba en cada reintento) y, si escribía cada
+    pocos segundos, renovaba la espera de silencio y el backup no salía nunca."""
+    _feed([ajena + "\n"])
+    assert wstate.last_save_snapshot == []
+    assert wstate.last_snapshot_update_time == 1.0
+
+    _feed([LISTADO + "\n"])
+    wstate.last_snapshot_update_time = 1.0
+    _feed([ajena + "\n"])
+    assert [ruta for ruta, _ in wstate.last_save_snapshot] == [
+        "Mi mundo, el mejor/db/000005.ldb", "Mi mundo, el mejor/db/CURRENT",
+        "Mi mundo, el mejor/level.dat"]
+    assert dict(wstate.last_save_snapshot)["Mi mundo, el mejor/level.dat"] == 2048
+    assert wstate.last_snapshot_update_time == 1.0
+
+
+@pytest.mark.parametrize("linea", [
+    LISTADO,
+    "MI MUNDO, EL MEJOR/level.dat:2048",
+    "worlds/Mi mundo, el mejor/level.dat:2048",
+    "db/CURRENT:16, level.dat:2048, level.dat_old:2048, levelname.txt:9",
+])
+def test_el_listado_del_mundo_si_entra(snapshot_abierto, linea):
+    _feed([linea + "\n"])
+    assert wstate.last_save_snapshot == sw.parse_save_query_files(linea)
+    assert wstate.last_snapshot_update_time > 1.0

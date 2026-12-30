@@ -11,9 +11,13 @@ import zipfile
 import shutil
 import tempfile
 
+import pytest
+import json
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import auto_backup
 import restore_core
+import zip_safety
 
 
 def _setup_env():
@@ -237,3 +241,96 @@ def test_resolve_backup_dir_incluye_nombre_del_servidor():
     # dos servidores distintos => carpetas de backups distintas
     other = auto_backup._resolve_backup_dir(os.path.join("C:", os.sep, "Servidores_Minecraft", "TESTTEST"))
     assert other != resolved
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-20 · 1. Packs de BDS: el restore los deja en su version instalada
+# ═══════════════════════════════════════════════════════════════════════
+def _arbol(base, archivos):
+    for rel, data in archivos.items():
+        path = Path(base) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+def _zip(path, entradas):
+    with zipfile.ZipFile(path, "w") as zf:
+        for nombre, data in entradas.items():
+            zf.writestr(nombre, data)
+
+
+def _instalacion_con_packs(tmp_path):
+    base = tmp_path / "inst"
+    mundo = base / "worlds" / "Mundo"
+    _arbol(base, {
+        "worlds/Mundo/level.dat": b"MUNDO-ACTUAL",
+        "behavior_packs/vanilla/entities.json": b"VANILLA-NUEVO",
+        "behavior_packs/MiAddon/manifest.json": b"ADDON-ACTUAL",
+    })
+    return base, mundo
+
+
+def test_restore_conserva_packs_de_bds_y_restaura_addons(tmp_path):
+    base, mundo = _instalacion_con_packs(tmp_path)
+    zpath = tmp_path / "backup.zip"
+    _zip(zpath, {
+        "level.dat": b"MUNDO-BACKUP",
+        "server_behavior_packs/vanilla/entities.json": b"VANILLA-VIEJO",
+        "server_resource_packs/vanilla_base/textures.json": b"VANILLA-BASE-VIEJO",
+        "server_behavior_packs/MiAddon/manifest.json": b"ADDON-BACKUP",
+    })
+    logs = []
+
+    restore_core.restore_from_zip(str(zpath), str(base), str(mundo), log_fn=logs.append)
+
+    assert (mundo / "level.dat").read_bytes() == b"MUNDO-BACKUP"
+    assert (base / "behavior_packs/MiAddon/manifest.json").read_bytes() == b"ADDON-BACKUP"
+    # Sin registro, el nombre identifica los packs de Mojang: siguen como estaban.
+    assert (base / "behavior_packs/vanilla/entities.json").read_bytes() == b"VANILLA-NUEVO"
+    assert not (base / "resource_packs/vanilla_base").exists()
+    assert sorted(os.listdir(base / "behavior_packs")) == ["MiAddon", "vanilla"]
+    assert any("BDS packs kept" in m or "Packs de BDS conservados" in m for m in logs), logs
+
+
+def test_restore_con_registro_decide_solo_el_registro(tmp_path):
+    base, mundo = _instalacion_con_packs(tmp_path)
+    _arbol(base, {"behavior_packs/pack_propio_de_bds/a.json": b"BDS-INSTALADO"})
+    zip_safety.record_bds_shipped_packs(str(base), {"behavior_packs": ["Pack_Propio_De_BDS"]})
+    zpath = tmp_path / "backup.zip"
+    _zip(zpath, {
+        "level.dat": b"MUNDO-BACKUP",
+        "server_behavior_packs/pack_propio_de_bds/a.json": b"BDS-VIEJO",
+        "server_behavior_packs/vanilla/entities.json": b"VANILLA-DEL-BACKUP",
+    })
+
+    restore_core.restore_from_zip(str(zpath), str(base), str(mundo), log_fn=lambda _m: None)
+
+    assert (base / "behavior_packs/pack_propio_de_bds/a.json").read_bytes() == b"BDS-INSTALADO"
+    # Con registro, un nombre "de Mojang" que BDS no instalo se restaura como addon.
+    assert (base / "behavior_packs/vanilla/entities.json").read_bytes() == b"VANILLA-DEL-BACKUP"
+
+
+def test_registro_vacio_no_desactiva_el_patron_de_nombres(tmp_path):
+    # Un registro sin nombres no aporta nada: se lee como ausente...
+    ruta = Path(zip_safety.bds_packs_record_path(str(tmp_path)))
+    ruta.parent.mkdir(parents=True)
+    ruta.write_text(json.dumps({"behavior_packs": [], "resource_packs": []}), encoding="utf-8")
+    assert zip_safety.read_bds_shipped_packs(str(tmp_path)) is None
+    assert zip_safety.is_bds_pack("behavior_packs", "vanilla",
+                                  zip_safety.read_bds_shipped_packs(str(tmp_path))) is True
+    # ...y no se escribe uno nuevo si no hay nada que anotar.
+    ruta.unlink()
+    zip_safety.record_bds_shipped_packs(str(tmp_path), {"behavior_packs": [], "resource_packs": []})
+    assert not ruta.exists()
+
+
+@pytest.mark.parametrize("nombre,esperado", [
+    ("vanilla", True), ("vanilla_base", True), ("vanilla_1.21.40", True),
+    ("Vanilla_1.16.100", True), ("chemistry", True), ("chemistry_1.20.50", True),
+    ("editor", True), ("experimental_y_2026_drop_3", True), ("server_library", True),
+    ("server_ui_library", True), ("server_editor_library", True),
+    ("vanilla_tweaks", False), ("MiAddon", False), ("ThatMob's Verity by PnTMC [BP]", False),
+    ("editor_plus", False), ("", False),
+])
+def test_patron_de_packs_de_bds_sin_registro(nombre, esperado):
+    assert zip_safety.is_bds_pack("behavior_packs", nombre, None) is esperado

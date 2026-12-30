@@ -83,3 +83,22 @@ def test_expansion_limit_suma_y_corta():
     # entradas con tamaño no numerico se ignoran, no rompen
     assert _exceeds_expansion_limit([_Info(None), _Info(50)], max_bytes=100) is False
     assert _exceeds_expansion_limit([_Info("x"), _Info(50)], max_bytes=100) is False
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-25 · Hardening de nombres de backup
+# ═══════════════════════════════════════════════════════════════════════
+def test_is_safe_backup_name_rechaza_alias_y_acepta_normales():
+    from zip_safety import is_safe_backup_name
+
+    assert is_safe_backup_name("auto_backup_TEST_auto_2026-09-25_00-00-00_abc123.zip") is True
+    assert is_safe_backup_name("x.ZIP") is True
+    assert is_safe_backup_name("") is False
+    assert is_safe_backup_name("..") is False
+    assert is_safe_backup_name("foo.zip.") is False
+    assert is_safe_backup_name("foo.zip ") is False
+    assert is_safe_backup_name("sin_extension") is False
+    assert is_safe_backup_name("a/b.zip") is False
+    assert is_safe_backup_name("C:\\x.zip") is False
+    assert is_safe_backup_name("x.zip\x00") is False
+    assert is_safe_backup_name(None) is False

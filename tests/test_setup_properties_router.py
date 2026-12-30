@@ -2,13 +2,19 @@
 """Ramas de error del router de setup y del editor de properties."""
 
 import time
+import asyncio
+import threading
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import pytest
+from fastapi import HTTPException
 
 import server_gui_server as sgs
 from gui_backend import config
 from gui_backend.services import bds_update as bu
 from gui_backend.state import manager
+from gui_backend.routers import setup
 
 
 def _client():
@@ -72,3 +78,65 @@ def test_server_properties_escritura_valida(tmp_path, monkeypatch):
     assert r.status_code == 200
     assert r.json()["written"] == ["server-name"]
     assert "server-name=Despues" in props.read_text(encoding="utf-8")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión manual del 2026-10-03
+# ═══════════════════════════════════════════════════════════════════════
+def _setup_request(monkeypatch):
+    monkeypatch.setattr(setup.manager, "is_running", False)
+    monkeypatch.setattr(setup.manager, "op_lock", threading.Lock())
+    monkeypatch.setattr(setup, "_check_origin", lambda request: None)
+    return SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+
+
+def test_setup_rechaza_instancia_externa_y_libera_lock(monkeypatch):
+    request = _setup_request(monkeypatch)
+    monkeypatch.setattr(setup.external_probe, "detect_external_bds", lambda: (True, "wrapper_mutex"))
+    dispatched = []
+    monkeypatch.setattr(setup.threading, "Thread", lambda **k: dispatched.append(k))
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(setup.setup_install_bds(request))
+
+    assert exc.value.status_code == 409
+    assert dispatched == []
+    assert not setup.manager.op_lock.locked()
+
+
+def test_setup_rechequea_estado_despues_de_adquirir_lock(monkeypatch):
+    request = _setup_request(monkeypatch)
+
+    class _LockConStart:
+        released = False
+
+        def acquire(self, blocking=False):
+            setup.manager.is_running = True
+            return True
+
+        def release(self):
+            self.released = True
+
+    lock = _LockConStart()
+    monkeypatch.setattr(setup.manager, "op_lock", lock)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(setup.setup_install_bds(request))
+    assert exc.value.status_code == 409
+    assert lock.released
+
+
+def test_setup_error_de_despacho_libera_lock(monkeypatch):
+    request = _setup_request(monkeypatch)
+    monkeypatch.setattr(setup.external_probe, "detect_external_bds", lambda: (False, None))
+
+    class _ThreadRoto:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("sin recursos")
+
+    monkeypatch.setattr(setup.threading, "Thread", _ThreadRoto)
+    with pytest.raises(RuntimeError, match="sin recursos"):
+        asyncio.run(setup.setup_install_bds(request))
+    assert not setup.manager.op_lock.locked()

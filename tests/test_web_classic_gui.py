@@ -8,6 +8,7 @@ nombre con markup se interpretaria como HTML (inyeccion).
 
 import os
 import re
+from pathlib import Path
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,3 +22,14 @@ def test_web_clasico_no_interpola_datos_en_innerhtml():
         "innerHTML con interpolacion en web/app.js (usar textContent para "
         "datos del servidor): %r" % con_interpolacion[:1]
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Ronda del 2026-09-11 · Frontend clasico (BAJA-6): 409 visible y terminal acotada (chequeo texto)
+# ═══════════════════════════════════════════════════════════════════════
+def test_web_clasica_reporta_http_y_acota_terminal():
+    src = Path(os.path.join(BASE_DIR, "web", "app.js")).read_text(encoding="utf-8")
+    trigger = src.split("async function triggerAction")[1].split("btnStart.addEventListener")[0]
+    assert "res.ok" in trigger
+    assert "data.detail" in trigger
+    assert "MAX_LOG_ENTRIES" in src

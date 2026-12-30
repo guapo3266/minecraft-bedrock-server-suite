@@ -3,7 +3,7 @@
 
 Solo se sustituyen E/S (rutas de config/estado via monkeypatch, arranque del
 wrapper, reloj). Los tests de fuentes (watchdog sin stdin) siguen el estilo
-de inspeccion de test_review_hallazgos.py.
+de inspeccion de test_reglas_del_codigo.py.
 """
 from pathlib import Path
 import json
@@ -276,6 +276,79 @@ def test_watchdog_no_rearranca_stop_deliberado(monkeypatch, tmp_path):
     assert spawned["n"] == 0
 
 
+def test_watchdog_reset_limpia_cap_notified(monkeypatch, tmp_path):
+    """_reset_state_for_tests debe limpiar _crash_restart_cap_notified para que
+    no fugue estado entre tests y el aviso unico vuelva a emitirse tras reset."""
+    _reset_watchdog(monkeypatch, tmp_path)
+    monkeypatch.setattr(config, "WATCHDOG_MAX_CRASH_RESTARTS", 2)
+    monkeypatch.setattr(config, "WATCHDOG_BACKOFF_SCHEDULE", (0,))
+    monkeypatch.setattr(gui.manager, "stop_requested", False)
+    for nombre in ("restart_in_progress", "update_in_progress", "suite_update_in_progress"):
+        monkeypatch.setattr(gui.manager, nombre, False)
+    logs = []
+    monkeypatch.setattr(gui.manager, "add_log", lambda text, log_type="info": logs.append(text))
+    monkeypatch.setattr(lifecycle, "start_wrapper", lambda: ("error", "fallo"))
+
+    for i in range(4):
+        watchdog._tick_crash_restart(now=1000.0 + i)
+    assert watchdog._crash_restart_cap_notified is True
+    assert sum("Tope" in t or "cap" in t for t in logs) == 1
+
+    watchdog._reset_state_for_tests()
+    assert watchdog.crash_restarts == 0
+    assert watchdog._crash_restart_cap_notified is False
+
+    for i in range(4):
+        watchdog._tick_crash_restart(now=2000.0 + i)
+    assert watchdog._crash_restart_cap_notified is True
+    assert sum("Tope" in t or "cap" in t for t in logs) == 2
+
+
+def test_watchdog_start_busy_no_consume_crash_restarts(monkeypatch, tmp_path):
+    """Si op_lock esta ocupado (p. ej. backup en frio o restore), 'busy' no
+    cuenta como crash fallido ni dispara el tope de intervencion manual."""
+    _reset_watchdog(monkeypatch, tmp_path)
+    monkeypatch.setattr(config, "WATCHDOG_MAX_CRASH_RESTARTS", 2)
+    monkeypatch.setattr(config, "WATCHDOG_BACKOFF_SCHEDULE", (0,))
+    monkeypatch.setattr(gui.manager, "stop_requested", False)
+    for nombre in ("restart_in_progress", "update_in_progress", "suite_update_in_progress"):
+        monkeypatch.setattr(gui.manager, nombre, False)
+    logs = []
+    monkeypatch.setattr(gui.manager, "add_log", lambda text, log_type="info": logs.append(text))
+    calls = {"n": 0}
+    monkeypatch.setattr(lifecycle, "start_wrapper", _fake_start_counter(calls, status="busy"))
+
+    for i in range(6):
+        watchdog._tick_crash_restart(now=1000.0 + i)
+
+    assert calls["n"] == 6
+    assert watchdog.crash_restarts == 0
+    assert watchdog._crash_restart_cap_notified is False
+    assert not any("Tope" in t or "cap" in t for t in logs), logs
+
+
+@pytest.mark.parametrize("flag, reason", [
+    ("update_in_progress", "update"),
+    ("restart_in_progress", "restart"),
+    ("suite_update_in_progress", "suite_update"),
+])
+def test_watchdog_busy_reason_omite_rearranque(monkeypatch, tmp_path, flag, reason):
+    """Con una operacion larga en curso, _tick_crash_restart no llama a
+    start_wrapper ni incrementa crash_restarts."""
+    _reset_watchdog(monkeypatch, tmp_path)
+    monkeypatch.setattr(gui.manager, "stop_requested", False)
+    for nombre in ("restart_in_progress", "update_in_progress", "suite_update_in_progress"):
+        monkeypatch.setattr(gui.manager, nombre, nombre == flag)
+    calls = {"n": 0}
+    monkeypatch.setattr(lifecycle, "start_wrapper", _fake_start_counter(calls))
+
+    assert lifecycle.busy_reason() == reason
+    watchdog._tick_crash_restart(now=1_000_000.0)
+
+    assert calls["n"] == 0
+    assert watchdog.crash_restarts == 0
+
+
 def test_watchdog_uptime_estable_resetea_backoff(monkeypatch, tmp_path):
     cfg_path, _ = _reset_watchdog(monkeypatch, tmp_path)
     _write_config(cfg_path, auto_restart_on_crash=True)
@@ -313,6 +386,49 @@ def test_watchdog_reinicio_diario_dispara_una_vez(monkeypatch, tmp_path):
     watchdog._watchdog_tick(now=t_0430 + 120)
     assert calls["restart"] == 1
     assert os.path.exists(state_path)
+
+
+@pytest.mark.parametrize("flag", ["restart_in_progress", "update_in_progress", "suite_update_in_progress"])
+def test_watchdog_reinicio_diario_respeta_la_admision_comun(monkeypatch, tmp_path, flag):
+    """2026-10-30: el reinicio diario llamaba a restart_wrapper sin pasar por
+    el guard del router y se solapaba con un reinicio manual o una
+    actualizacion. Ahora usa lifecycle.run_operation: si hay otra operacion,
+    se omite (y se registra) sin tocar el flag ajeno."""
+    cfg_path, _ = _reset_watchdog(monkeypatch, tmp_path)
+    _write_config(cfg_path, daily_restart_time="04:00")
+    calls = {"restart": 0}
+    monkeypatch.setattr(lifecycle, "restart_wrapper", lambda: calls.__setitem__("restart", calls["restart"] + 1))
+    logs = []
+    monkeypatch.setattr(gui.manager, "add_log", lambda text, log_type="info": logs.append(text))
+    monkeypatch.setattr(gui.manager, "update_status", lambda: None)
+    for nombre in ("restart_in_progress", "update_in_progress", "suite_update_in_progress"):
+        monkeypatch.setattr(gui.manager, nombre, nombre == flag)
+
+    gui.manager.is_running = True
+    gui.manager.stop_requested = False
+    watchdog._watchdog_tick(now=time.mktime((2026, 8, 16, 4, 30, 0, 0, 0, -1)))
+
+    assert calls["restart"] == 0
+    assert getattr(gui.manager, flag) is True
+    assert any("otra operación en curso" in t or "another operation is in progress" in t for t in logs), logs
+
+
+def test_watchdog_reinicio_diario_marca_y_libera_restart_in_progress(monkeypatch, tmp_path):
+    cfg_path, _ = _reset_watchdog(monkeypatch, tmp_path)
+    _write_config(cfg_path, daily_restart_time="04:00")
+    visto = {}
+    monkeypatch.setattr(lifecycle, "restart_wrapper", lambda: visto.setdefault("flag", gui.manager.restart_in_progress))
+    monkeypatch.setattr(gui.manager, "update_status", lambda: None)
+    monkeypatch.setattr(gui.manager, "restart_in_progress", False)
+    monkeypatch.setattr(gui.manager, "suite_update_in_progress", False)
+
+    gui.manager.is_running = True
+    gui.manager.stop_requested = False
+    watchdog._watchdog_tick(now=time.mktime((2026, 8, 16, 4, 30, 0, 0, 0, -1)))
+
+    # Durante el reinicio un clic manual ve "busy"; al terminar se libera.
+    assert visto["flag"] is True
+    assert gui.manager.restart_in_progress is False
 
 
 def test_watchdog_backup_diario_frio_servidor_apagado(monkeypatch, tmp_path):
@@ -627,14 +743,17 @@ def test_pbt_gui_save_wrapper_load_coherentes(interval, t1, t2, only_players, au
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Inspeccion de fuentes (estilo test_review_hallazgos)
+# Inspeccion de fuentes (estilo test_reglas_del_codigo)
 # ═══════════════════════════════════════════════════════════════════════
 def test_watchdog_no_escribe_stdin():
     """El watchdog re-arranca procesos; jamas escribe al stdin del wrapper.
-    Mantiene el invariante writes==6 de test_review_hallazgos."""
+    Las paradas pasan por lifecycle, que usa el punto unico de escritura
+    (supervisor.send_to_wrapper, invariante de test_reglas_del_codigo)."""
     src = Path(os.path.join(BASE_DIR, "gui_backend", "services", "watchdog.py")).read_text(encoding="utf-8")
     assert "stdin" not in src
-    # lifecycle: restart_wrapper (1) + stop_and_wait compartido con update y
-    # rollback (1). El total global sigue siendo 6 (test_review_hallazgos).
+    assert "send_to_wrapper" not in src
+    # lifecycle detiene con supervisor.send_to_wrapper, sin escrituras
+    # directas (sin contar los usos: uno nuevo legitimo no debe romper esto).
     lifecycle_src = Path(os.path.join(BASE_DIR, "gui_backend", "services", "lifecycle.py")).read_text(encoding="utf-8")
-    assert lifecycle_src.count("manager.wrapper_process.stdin.write") == 2
+    assert "supervisor.send_to_wrapper(" in lifecycle_src
+    assert ".stdin.write(" not in lifecycle_src

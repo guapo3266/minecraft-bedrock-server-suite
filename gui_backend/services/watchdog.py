@@ -34,6 +34,7 @@ _crash_restart_cap_notified = False
 last_daily_restart_date = None
 last_daily_cold_backup_date = None
 _gui_state_loaded = False
+_previous_tick_at = None  # hora del tick anterior (None = aun no hubo ninguno)
 # Rate-limit del log de errores internos del tick: un fallo persistente (p. ej.
 # disco ilegible al leer la config) no debe inundar el historial de la GUI.
 _last_error_log_at = 0.0
@@ -59,13 +60,16 @@ def watchdog_loop():
 
 
 def _reset_state_for_tests():
-    global crash_restarts, last_crash_restart_at, last_daily_restart_date, last_daily_cold_backup_date, _gui_state_loaded
-    global _last_error_log_at
+    global crash_restarts, last_crash_restart_at, _crash_restart_cap_notified
+    global last_daily_restart_date, last_daily_cold_backup_date, _gui_state_loaded
+    global _last_error_log_at, _previous_tick_at
     crash_restarts = 0
     last_crash_restart_at = 0.0
+    _crash_restart_cap_notified = False
     last_daily_restart_date = None
     last_daily_cold_backup_date = None
     _gui_state_loaded = False
+    _previous_tick_at = None
     _last_error_log_at = 0.0
 
 
@@ -130,9 +134,13 @@ def _watchdog_tick(now=None):
     reinicio diario ni el backup en frio programado. Los fallos se loguean con
     rate-limit; watchdog_loop mantiene su try/except como ultima red.
     """
+    global _previous_tick_at
     if not _gui_state_loaded:
         _load_gui_state()
     now = time.time() if now is None else now
+    # Antes del return de "nada programado": al guardar una hora hay que saber
+    # si el reloj ya la habia pasado.
+    previous, _previous_tick_at = _previous_tick_at, now
     cfg = schedule_config_service.load()
     if not (cfg["auto_restart_on_crash"] or cfg["daily_restart_time"] or cfg["daily_backup_time"]):
         return
@@ -143,7 +151,7 @@ def _watchdog_tick(now=None):
             _log_watchdog_error("auto_restart_on_crash", exc, now)
     if cfg["daily_restart_time"]:
         try:
-            _tick_daily_restart(cfg, now)
+            _tick_daily_restart(cfg, now, previous)
         except Exception as exc:
             _log_watchdog_error("daily_restart", exc, now)
     if cfg["daily_backup_time"]:
@@ -161,6 +169,8 @@ def _tick_crash_restart(now):
             _crash_restart_cap_notified = False
         return
     if manager.stop_requested:
+        return
+    if lifecycle_service.busy_reason() is not None:
         return
     # En backoff: esperar antes del siguiente intento.
     if crash_restarts > 0 and (now - last_crash_restart_at) < _backoff_sec(crash_restarts):
@@ -198,7 +208,7 @@ def _tick_crash_restart(now):
         except Exception:
             pass
         return
-    if status == "already_running":
+    if status in ("already_running", "busy"):
         return
     crash_restarts += 1
     last_crash_restart_at = now
@@ -229,19 +239,34 @@ def _started_after_scheduled(start_time, localtime, hhmm):
     return start_time >= scheduled
 
 
-def _tick_daily_restart(cfg, now):
+def _already_past_at(previous, localtime, hhmm):
+    """True si en el tick anterior, de este mismo dia, la hora ya habia pasado."""
+    if previous is None:
+        return False  # primer tick: no se sabe, se conserva la recuperacion
+    before = time.localtime(previous)
+    return before[:3] == localtime[:3] and _crossed_daily_time(before, hhmm, None)
+
+
+def _tick_daily_restart(cfg, now, previous=None):
     global last_daily_restart_date
     if not manager.is_running:
         return
     localtime = time.localtime(now)
     if not _crossed_daily_time(localtime, cfg["daily_restart_time"], last_daily_restart_date):
         return
+    started_after = _started_after_scheduled(manager.start_time, localtime, cfg["daily_restart_time"])
+    # Hora recien guardada que hoy ya paso (a las 18:00 se programa a las
+    # 04:00): rige desde manana. Antes contaba como pendiente y reiniciaba a
+    # los pocos segundos, con gente dentro (2026-12-29). No consume el dia:
+    # corregirla a una hora que aun no llega si reinicia hoy.
+    if not started_after and _already_past_at(previous, localtime, cfg["daily_restart_time"]):
+        return
     last_daily_restart_date = time.strftime("%Y-%m-%d", localtime)
     _save_gui_state()
     # Si el servidor estaba apagado a la hora programada, la fecha no se
     # consumia y el primer tick tras arrancarlo lo reiniciaba al instante
     # (2026-10-20). Un arranque posterior a la hora ya es la sesion fresca de hoy.
-    if _started_after_scheduled(manager.start_time, localtime, cfg["daily_restart_time"]):
+    if started_after:
         manager.add_log(
             L(f"[Watchdog] Reinicio diario de hoy omitido: el servidor arrancó después de las {cfg['daily_restart_time']}.",
               f"[Watchdog] Today's daily restart skipped: the server started after {cfg['daily_restart_time']}."),
@@ -254,8 +279,15 @@ def _tick_daily_restart(cfg, now):
         "system",
     )
     # Directo (sin hilo): durante el reinicio no hay nada mas que vigilar, y
-    # el ciclo queda determinista.
-    lifecycle_service.restart_wrapper()
+    # el ciclo queda determinista. Pasa por la admision comun: antes se
+    # saltaba el guard del router y podia solaparse con un reinicio manual o
+    # una actualizacion (2026-10-30).
+    if lifecycle_service.run_operation("restart", lifecycle_service.restart_wrapper) is not None:
+        manager.add_log(
+            L("[Watchdog] Reinicio diario de hoy omitido: hay otra operación en curso.",
+              "[Watchdog] Today's daily restart skipped: another operation is in progress."),
+            "system",
+        )
 
 
 def _tick_daily_cold_backup(cfg, now):

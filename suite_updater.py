@@ -24,10 +24,13 @@ GUI_LOG_MAX_BYTES = 5 * 1024 * 1024
 # Reanudar Minecraft: plazo para que BDS arranque una vez terminado el backup
 # inicial, tope total y fallos seguidos de la API que se toleran. El tope es el
 # BACKUP_TIMEOUT_MAX_SEC de wrapper_state mas el plazo de arranque (el auxiliar
-# no puede importar wrapper_state; tests/test_revision_2026-10-21 lo compara).
+# no puede importar wrapper_state; tests/test_suite_auxiliar.py lo compara).
 RESUME_START_SEC = 180
 RESUME_MAX_SEC = 3600 + RESUME_START_SEC
 RESUME_MAX_ERRORS = 10
+# Margen para que terminen los demas procesos de la instalacion (el lanzador del
+# .venv sale un instante despues que la GUI) antes de cancelar.
+OTHER_PROCESSES_WAIT_SEC = 10
 
 
 def read_json(path):
@@ -227,6 +230,30 @@ def resume_minecraft(request):
     return False
 
 
+def installation_is_free(root):
+    """True si, dentro del margen, no queda otro proceso de la instalacion."""
+    end = time.monotonic() + OTHER_PROCESSES_WAIT_SEC
+    while other_installation_processes(root):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(.25)
+    return True
+
+
+def reopen_previous_gui(root, request):
+    """Abre la GUI de la version anterior y, si estaba encendido, Minecraft.
+
+    Devuelve si Minecraft quedo como estaba; lanza si la GUI no responde.
+    """
+    process = launch_gui(root, request, os.urandom(24).hex())
+    if not wait_healthy(process, request["port"], request["from_version"], "", legacy=True, root=root):
+        raise ValueError("El código es el anterior, pero la GUI no arrancó; revisa " + GUI_LOG + ".")
+    try:
+        return resume_minecraft(request)
+    except Exception:
+        return False
+
+
 def run_job(job):
     job = Path(job).absolute()
     request = read_json(job / "request.json")
@@ -245,8 +272,16 @@ def run_job(job):
         return 1
     process = None
     try:
-        if other_installation_processes(root):
-            progress(job, "error", detail="Quedan procesos de esta instalación; no se reemplazó código.")
+        if not installation_is_free(root):
+            # La GUI y Minecraft ya se cerraron para actualizar: antes se
+            # quedaban asi aunque no se hubiera tocado nada (2026-12-29).
+            detail = "Quedan procesos de esta instalación; no se reemplazó código."
+            progress(job, "error", detail=detail)
+            try:
+                if not reopen_previous_gui(root, request):
+                    progress(job, "error", detail=detail + " Minecraft no volvió a iniciarse.")
+            except Exception as exc:
+                progress(job, "error", detail=f"{detail} {exc}")
             return 1
         progress(job, "applying", version=journal["version"])
         apply_update(job, journal)
@@ -262,13 +297,7 @@ def run_job(job):
         progress(job, "rolling_back", detail=str(exc))
         try:
             rollback_update(job, journal)
-            process = launch_gui(root, request, os.urandom(24).hex())
-            if not wait_healthy(process, request["port"], request["from_version"], "", legacy=True, root=root):
-                raise ValueError("Código recuperado, pero la GUI anterior no arrancó; revisa " + GUI_LOG + ".")
-            try:
-                restarted = resume_minecraft(request)
-            except Exception:
-                restarted = False
+            restarted = reopen_previous_gui(root, request)
             progress(job, "rolled_back", detail=str(exc), restart_ok=restarted)
             return 1
         except Exception as recovery_error:

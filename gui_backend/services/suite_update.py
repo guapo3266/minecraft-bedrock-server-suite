@@ -249,7 +249,7 @@ def start_update():
     _job_path()
     if not manager.op_lock.acquire(blocking=False):
         raise ValueError("busy")
-    if manager.suite_update_in_progress or manager.backup_in_progress or manager.restart_in_progress or manager.update_in_progress:
+    if manager.backup_in_progress or lifecycle.busy_reason() is not None:
         manager.op_lock.release()
         raise ValueError("busy")
     manager.suite_update_in_progress = True

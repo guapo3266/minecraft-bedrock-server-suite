@@ -1,6 +1,5 @@
 """Estado compartido y constantes de ejecucion del wrapper."""
 
-import multiprocessing
 import os
 import threading
 
@@ -80,11 +79,16 @@ RETRY_BACKOFF_BASE_SEC = 5
 RETRY_BACKOFF_MAX_SEC = 60
 MAX_CONSECUTIVE_SNAPSHOT_RETRIES = 10
 BDS_STOP_TIMEOUT_SEC = 60
+# Al cerrar la ventana con la X, Windows mata el proceso a los 5 s: hasta aqui
+# se espera a BDS; el resto lo hace server_wrapper.terminar_cierre.
+WINDOW_CLOSE_WAIT_SEC = 4
 
 
 state_lock = threading.Lock()
 stdin_lock = threading.Lock()
-backup_ipc_lock = multiprocessing.Lock()
+# Lock intra-proceso para backups frios del wrapper; la exclusion entre
+# procesos la garantiza windows_process_guard.NamedMutex (BDS_Backup_<hash>).
+backup_ipc_lock = threading.Lock()
 
 players_online = set()
 backup_in_progress = False

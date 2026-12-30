@@ -2,9 +2,10 @@
 
 import json
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from console_lang import L, set_lang as _set_lang
+from gui_backend import supervisor
 from gui_backend.security import _get_request_port, _host_header_hostname, _is_allowed_client_host, _is_allowed_origin
 from gui_backend.state import manager, build_public_status
 
@@ -60,67 +61,63 @@ async def websocket_endpoint(websocket: WebSocket):
             data = await websocket.receive_text()
             try:
                 msg = json.loads(data)
-                if msg.get("type") == "command":
-                    if manager.suite_update_in_progress:
-                        await websocket.send_json({"type": "error", "message": "suite_update_in_progress"})
-                        continue
-                    cmd = msg.get("command", "").strip()
-                    if not cmd:
-                        continue
-                    if len(cmd) > MAX_WS_COMMAND_CHARS:
-                        manager.add_log(L(
-                            f"[GUI Backend] Comando WS rechazado: excede {MAX_WS_COMMAND_CHARS} caracteres",
-                            f"[GUI Backend] WS command rejected: exceeds {MAX_WS_COMMAND_CHARS} chars",
-                        ), "error")
-                        continue
-                    wrapper_alive = bool(
-                        manager.wrapper_process
-                        and manager.wrapper_process.poll() is None
-                    )
-                    if not manager.is_running or not wrapper_alive:
-                        # Mismo feedback que el POST /api/command: el usuario ve
-                        # por que su comando no hace nada (antes se descartaba
-                        # en silencio y la consola parecia rota).
-                        manager.add_log(f"> {cmd}", "command")
-                        manager.add_log(L(
-                            "[SISTEMA] El servidor de Minecraft está APAGADO. Presiona '▶ Iniciar Servidor' primero.",
-                            "[SISTEMA] The Minecraft server is OFF. Press '▶ Start Server' first.",
-                        ), "error")
-                        continue
-                    try:
-                        with manager.stdin_lock:
-                            manager.wrapper_process.stdin.write(cmd + "\n")
-                            manager.wrapper_process.stdin.flush()
-                    except Exception as e:
-                        # Mismo eco que POST /api/command: antes el error se
-                        # tragaba aqui en silencio y el comando del usuario
-                        # desaparecia sin rastro en la consola.
-                        manager.add_log(f"> {cmd}", "command")
-                        manager.add_log(L(
-                            f"[GUI Backend] Error enviando comando: {e}",
-                            f"[GUI Backend] Error sending command: {e}",
-                        ), "error")
-                        continue
-                    # 'stop' en consola apaga el wrapper entero: es un stop
-                    # deliberado y debe marcar stop_requested SOLO TRAS
-                    # ENTREGAR el comando (misma regla que /api/action/stop
-                    # y /api/command): si el stdin falla justo en un stop, el
-                    # flag quedaba True con el servidor vivo e inhibia al
-                    # watchdog ante un crash real.
-                    # Se compara por LINEA: "list\nstop" tambien apaga.
-                    # Particion solo por \r\n (igual que el wrapper):
-                    # splitlines() tambien parte por \v \f \u2028... y un
-                    # "x\x0bstop" marcaba stop_requested con el wrapper vivo.
-                    if "stop" in {l.strip().lower() for l in cmd.replace("\r", "\n").split("\n")}:
-                        manager.stop_requested = True
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(msg, dict):
+                continue
+            msg_type = msg.get("type")
+            if msg_type == "command":
+                if manager.suite_update_in_progress:
+                    await websocket.send_json({"type": "error", "message": "suite_update_in_progress"})
+                    continue
+                raw_cmd = msg.get("command")
+                if not isinstance(raw_cmd, str):
+                    continue
+                cmd = raw_cmd.strip()
+                if not cmd:
+                    continue
+                if len(cmd) > MAX_WS_COMMAND_CHARS:
+                    manager.add_log(L(
+                        f"[GUI Backend] Comando WS rechazado: excede {MAX_WS_COMMAND_CHARS} caracteres",
+                        f"[GUI Backend] WS command rejected: exceeds {MAX_WS_COMMAND_CHARS} chars",
+                    ), "error")
+                    continue
+                with manager.lock:
+                    running = manager.is_running
+                    proc = manager.wrapper_process
+                wrapper_alive = bool(proc and proc.poll() is None)
+                if not running or not wrapper_alive:
+                    # Mismo feedback que el POST /api/command: el usuario ve
+                    # por que su comando no hace nada (antes se descartaba
+                    # en silencio y la consola parecia rota).
                     manager.add_log(f"> {cmd}", "command")
-                elif msg.get("type") == "ping":
-                    # Medición real de latencia del frontend
-                    await websocket.send_json({"type": "pong"})
-                elif msg.get("type") == "set_lang":
-                    _set_lang(msg.get("lang"))
-            except Exception:
-                pass
+                    manager.add_log(L(
+                        "[SISTEMA] El servidor de Minecraft está APAGADO. Presiona '▶ Iniciar Servidor' primero.",
+                        "[SISTEMA] The Minecraft server is OFF. Press '▶ Start Server' first.",
+                    ), "error")
+                    continue
+                try:
+                    # Un 'stop' marca stop_requested solo tras entregarlo
+                    # (supervisor.send_to_wrapper, misma regla que el POST).
+                    supervisor.send_to_wrapper(cmd)
+                except Exception as e:
+                    # Mismo eco que POST /api/command: antes el error se
+                    # tragaba aqui en silencio y el comando del usuario
+                    # desaparecia sin rastro en la consola.
+                    manager.add_log(f"> {cmd}", "command")
+                    manager.add_log(L(
+                        f"[GUI Backend] Error enviando comando: {e}",
+                        f"[GUI Backend] Error sending command: {e}",
+                    ), "error")
+                    continue
+                manager.add_log(f"> {cmd}", "command")
+            elif msg_type == "ping":
+                # Medición real de latencia del frontend
+                await websocket.send_json({"type": "pong"})
+            elif msg_type == "set_lang":
+                _set_lang(msg.get("lang"))
+    except WebSocketDisconnect:
+        pass
     finally:
         # Cualquier salida (disconnect u otro error de transporte) debe sacar
         # el socket del registro; si no, broadcast reintenta contra un socket

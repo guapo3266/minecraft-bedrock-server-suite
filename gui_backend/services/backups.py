@@ -13,23 +13,19 @@ import auto_backup
 from gui_backend import backup_location
 import windows_process_guard as wpg
 from fastapi import HTTPException
-from zip_safety import CORRUPT_MARKERS, check_zip_integrity
-
-# Lista canonica compartida con la rotacion y la CLI (zip_safety, fuente
-# unica): lo que la GUI oculta para restaurar, la CLI tambien.
-_CORRUPT_MARKERS = CORRUPT_MARKERS
+from zip_safety import check_zip_integrity, is_marked_backup
 
 
 def _list_backup_files(backup_dir):
     """Zips de backup visibles para restauracion.
 
-    Excluye los marcados como corruptos/excedidos (mismos criterios que
-    auto_backup.rotate_backups): restaurar un backup corrupto siempre falla.
+    Excluye los marcados como corruptos/excedidos (zip_safety.is_marked_backup,
+    la misma regla que la rotacion y la CLI): restaurar un backup corrupto siempre falla.
     glob.escape: con "[...]" en la ruta de la carpeta la lista salia vacia.
     """
     return [
         z for z in glob.glob(os.path.join(glob.escape(backup_dir), "*.zip"))
-        if not any(marker in os.path.basename(z) for marker in _CORRUPT_MARKERS)
+        if not is_marked_backup(z)
     ]
 
 

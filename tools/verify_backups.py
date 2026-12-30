@@ -25,11 +25,7 @@ sys.path.insert(0, BASE_DIR)
 import auto_backup
 from console_lang import L
 from wrapper_backup import mark_corrupt_zip
-from zip_safety import CORRUPT_MARKERS, check_zip_integrity
-
-
-def _ya_marcado(name):
-    return any(marcador in name for marcador in CORRUPT_MARKERS)
+from zip_safety import check_zip_integrity, is_marked_backup
 
 
 def verify_all(backup_dir):
@@ -47,7 +43,7 @@ def revisar_todos(backup_dir):
     if not os.path.isdir(backup_dir):
         return ok, corruptos, omitidos
     for name in sorted(os.listdir(backup_dir)):
-        if not name.endswith(".zip") or _ya_marcado(name):
+        if not name.endswith(".zip") or is_marked_backup(name):
             continue
         path = os.path.join(backup_dir, name)
         if not os.path.isfile(path):

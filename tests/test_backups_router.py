@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 import auto_backup
 import server_gui_server as sgs
 from gui_backend.state import manager
+import server_gui_server as gui
+from gui_backend.services import backups as backups_service
 
 _CLIENTE_LOCAL = ("127.0.0.1", 50000)
 
@@ -174,3 +176,40 @@ def test_restore_error_generico_500(backup_dir, monkeypatch):
     monkeypatch.setattr(backups_service, "restore_backup_under_lock", _boom)
     r = _client().post("/api/restore", json={"filename": "auto_backup_test_ok.zip"})
     assert r.status_code == 500
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Revisión del 2026-10-21 · L9-L10. Endpoints
+# ═══════════════════════════════════════════════════════════════════════
+def _arbol(base, archivos):
+    for rel, data in archivos.items():
+        path = Path(base) / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    pytest.importorskip("httpx")
+    from fastapi.testclient import TestClient
+
+    base = tmp_path / "inst" / "Srv"
+    _arbol(base, {"worlds/W/level.dat": b"L", "server.properties": b"level-name=W\n"})
+    monkeypatch.setattr(auto_backup, "BASE_DIR", str(base))
+    for attr, valor in (("is_running", False), ("wrapper_process", None), ("backup_in_progress", False),
+                        ("update_in_progress", False), ("suite_update_in_progress", False)):
+        monkeypatch.setattr(manager, attr, valor)
+    client = TestClient(gui.app, client=("127.0.0.1", 50000), raise_server_exceptions=False)
+    return client, base
+
+
+def test_l10_restaurar_no_cambia_el_ultimo_backup(api, monkeypatch):
+    client, _base = api
+    monkeypatch.setattr(manager, "last_backup_time", "08:15:00")
+    monkeypatch.setattr(backups_service, "restore_backup_under_lock",
+                        lambda mgr, filename: os.path.join("x", "worlds", "W"))
+
+    r = client.post("/api/restore", json={"filename": "auto_backup_Srv_x.zip"})
+
+    assert r.status_code == 200, r.text
+    assert manager.last_backup_time == "08:15:00"

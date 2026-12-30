@@ -8,8 +8,8 @@ server_gui_server.py (re-export para tests).
 
 Tambien centraliza la recuperacion de restauraciones interrumpidas
 (_quarantine_and_restore, _extract_pack_entry) y la lista canonica de
-marcadores de backup no restaurable (CORRUPT_MARKERS): antes vivian
-duplicadas entre auto_backup.py y restore_backup.py y divergieron (los
+marcadores de backup no restaurable (CORRUPT_MARKERS, que se consulta con
+is_marked_backup): antes vivian duplicadas entre auto_backup.py y restore_backup.py y divergieron (los
 backups _CRASH se ocultaban en la GUI pero no en la CLI).
 
 Anti-drift: cambiar la logica aqui afecta automaticamente a los
@@ -118,7 +118,26 @@ def record_bds_shipped_packs(base_dir, packs):
 # verdad para auto_backup.rotate_backups, la lista de la GUI y la CLI: si la
 # GUI oculta un marcador, la CLI tambien.
 CORRUPT_MARKERS = ("_CORRUPTO", "_EXCEDIDO", "_CRASH", "_crash")
-_CORRUPT_MARKERS = CORRUPT_MARKERS
+
+# Fecha del nombre: auto_backup_<servidor>_<motivo>_<fecha>_<hora>[_<nonce>][_<marca>]
+_RE_BACKUP_DATE = re.compile(r"_\d{4}-\d{2}-\d{2}(?=_|$)")
+
+
+def is_marked_backup(name):
+    """True si el nombre del ZIP lleva una marca de CORRUPT_MARKERS.
+
+    Solo cuenta al final del motivo ("cierre_crash") o detras de la fecha
+    ("_CORRUPTO"). Buscarla en todo el nombre incluia la carpeta del servidor:
+    con una llamada "crash-server" ningun backup salia en las listas y la
+    rotacion los borraba todos a los pocos dias (2026-12-29). Sin fecha no se
+    puede saber que parte es la carpeta: vale en cualquier sitio.
+    """
+    stem = os.path.splitext(os.path.basename(name))[0]
+    dates = list(_RE_BACKUP_DATE.finditer(stem))
+    if not dates:
+        return any(marker in stem for marker in CORRUPT_MARKERS)
+    before, after = stem[:dates[-1].start()], stem[dates[-1].end():]
+    return before.endswith(CORRUPT_MARKERS) or any(marker in after for marker in CORRUPT_MARKERS)
 
 # Errores de LECTURA de un ZIP que prueban que no se puede restaurar: CRC o
 # cabecera (BadZipFile), flujo deflate danado (zlib.error), datos truncados
