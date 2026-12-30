@@ -1,6 +1,6 @@
 # Minecraft Bedrock Server Suite
 
-[🇪🇸 Leer en español](../README.md)
+🌐 [suite.calaco.dev](https://suite.calaco.dev/en) · [🇪🇸 Leer en español](../README.md)
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/071a102b-9fa7-4ae0-9b4f-f4fea86b38f7" alt="Bedrock Suite Server panel: live console, resources and how to invite your friends" width="900">

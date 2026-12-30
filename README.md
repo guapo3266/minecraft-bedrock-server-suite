@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/latest/download/BedrockSuite-Windows-x64.zip"><b>⬇ Descargar para Windows · Download for Windows</b></a><br>
-  🇪🇸 Español · <a href="docs/README.en.md">🇬🇧 English</a>
+  🌐 <a href="https://suite.calaco.dev">suite.calaco.dev</a> · 🇪🇸 Español · <a href="docs/README.en.md">🇬🇧 English</a>
 </p>
 
 La hice porque estaba cansado de echar a mis amigos del servidor cada vez que quería hacer una copia de seguridad. Ahora el servidor sigue abierto mientras se guarda el mundo.
