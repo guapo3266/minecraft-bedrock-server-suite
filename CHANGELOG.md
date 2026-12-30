@@ -7,6 +7,19 @@ los informes de `docs/`, sin asignarle versiones retrospectivas.
 
 ## [Sin publicar]
 
+## [2.3.0] - 2026-12-29
+
+Panel rediseñado, cierre seguro al pulsar la X de la ventana negra y backups más
+fiables con addons. Se instala desde **Más acciones → Actualizar la suite**
+(siempre con confirmación) o con el ZIP de la Release. Mundos, propiedades,
+packs, backups y configuración quedan fuera del reemplazo.
+
+**Si actualizas desde 2.2.2 o anterior**: la actualización la hace todavía el
+auxiliar de tu versión. Si se cancela con «Quedan procesos de esta instalación; no
+se reemplazó código», no se cambió nada: cierra ese programa, abre
+`iniciar_gui.bat` y vuelve a intentarlo. Desde 2.3.0 el panel y Minecraft se
+vuelven a abrir solos.
+
 ### Interfaz
 
 - Panel rediseñado: una sola superficie con líneas finas en lugar de tarjetas,
@@ -101,7 +114,7 @@ los informes de `docs/`, sin asignarle versiones retrospectivas.
   packs reales; antes eran pasos manuales.
 - El README es más corto: descarga, primeros pasos y dudas frecuentes. El
   detalle pasó a `docs/GUIA_DE_USO.md` y `docs/DESARROLLO.md`, y el texto en
-  inglés, a `docs/README.en.md`.
+  inglés, a `docs/README.en.md`. Las capturas muestran el panel nuevo.
 - Los informes de revisiones anteriores están en `docs/historial/`, y
   `docs/README.md` es el índice de la documentación.
 

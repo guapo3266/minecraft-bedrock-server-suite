@@ -29,6 +29,7 @@ La entrega 2.1.0 añadió el ZIP con Python incluido y el actualizador de la sui
 La 2.2.0 añade la carpeta de backups configurable, por eso sube el número MENOR.
 La 2.2.1 corrige los 31 hallazgos de la revisión del 21 de octubre de 2026.
 La 2.2.2 actualiza `certifi` por el incidente de los certificados de eMudhra/emSign.
+La 2.3.0 rediseña el panel y guarda el mundo al cerrar la ventana con la X.
 Ver [descarga, seguridad y recuperación](ACTUALIZACIONES_SUITE.md).
 
 La [Release pública v2.1.0](https://github.com/guapo3266/minecraft-bedrock-server-suite/releases/tag/v2.1.0)
@@ -55,11 +56,11 @@ corrección distribuible partiría de 2.2.3.
 En la raíz de **cada** repositorio, con el mismo número elegido:
 
 ```powershell
-python tools/set_version.py 2.2.2
+python tools/set_version.py 2.3.0
 ```
 
 Mover los cambios de `[Sin publicar]` a una sección como
-`## [2.2.2] - AAAA-MM-DD` en `CHANGELOG.md`, con la fecha real de preparación.
+`## [2.3.0] - AAAA-MM-DD` en `CHANGELOG.md`, con la fecha real de preparación.
 Documentar solo los cambios incluidos en ese árbol. Comprobar los manifiestos:
 
 ```powershell
@@ -77,8 +78,8 @@ commit aprobado de cada repositorio, con el árbol limpio:
 ```powershell
 git diff --check
 git status --short
-git commit -m "chore: preparar versión 2.2.2"
-git tag -a v2.2.2 -m "Versión 2.2.2 de Minecraft Bedrock Server Suite"
+git commit -m "chore: preparar versión 2.3.0"
+git tag -a v2.3.0 -m "Versión 2.3.0 de Minecraft Bedrock Server Suite"
 ```
 
 Seleccionar explícitamente los archivos que se incluirán antes del commit.

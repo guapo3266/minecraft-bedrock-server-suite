@@ -33,7 +33,7 @@ la coincidencia de Origin con el host del propio request.
 
 ```json
 {
-  "suite_version": "2.2.2",
+  "suite_version": "2.3.0",
   "running": false,
   "players": ["NombreJugador"],
   "player_count": 0,

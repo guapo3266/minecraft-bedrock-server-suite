@@ -351,8 +351,8 @@ que vive en la GUI (archivar `recovery/` con `gui.log` abierto) y en
 
 La corrección del 29 de diciembre de 2026 (volver a abrir la GUI y Minecraft
 cuando la actualización se cancela porque quedan procesos de la instalación, tras
-esperarlos `OTHER_PROCESSES_WAIT_SEC`) aún no está publicada: regirá en las
-actualizaciones que partan de la versión que la incluya. Hasta 2.2.2, si aparece
+esperarlos `OTHER_PROCESSES_WAIT_SEC`), incluida en 2.3.0, rige en las
+actualizaciones que parten de 2.3.0. Hasta 2.2.2, si aparece
 «Quedan procesos de esta instalación; no se reemplazó código», cerrar ese programa
 y abrir `iniciar_gui.bat`; no se cambió ningún archivo.
 
@@ -448,7 +448,7 @@ arranque. Usar una carpeta de salida **nueva y corta** en cada intento, fuera de
 una instalación real (rechaza una carpeta que ya tenga escenarios):
 
 ```powershell
-python tools/verify_release.py output/releases/BedrockSuite-Windows-x64.zip --output C:\SuiteQA\2.2.2
+python tools/verify_release.py output/releases/BedrockSuite-Windows-x64.zip --output C:\SuiteQA\2.3.0
 ```
 
 Genera `VERIFICACION.json` y logs por escenario. Descarga un Python anterior
