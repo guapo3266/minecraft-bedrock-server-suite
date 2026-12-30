@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
-import SpotlightCard from './reactbits/SpotlightCard';
-import { Globe, Copy, Check, RefreshCw, Wifi as WifiIcon, WifiOff as WifiOffIcon } from 'lucide-react';
+import { useState } from 'react';
 import { useI18n } from '../i18n.jsx';
 
-function CopyButton({ value, label, copiedLabel }) {
+function CopyButton({ value, name }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     let ok = false;
@@ -38,82 +37,27 @@ function CopyButton({ value, label, copiedLabel }) {
       setTimeout(() => setCopied(false), 2000);
     }
   };
-  return (
-    <button
-      onClick={copy}
-      title={label}
-      className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white transition"
-    >
-      {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-      {copied ? copiedLabel : label}
-    </button>
-  );
+  return <button type="button" className="text-link" onClick={copy} aria-label={`${t(copied ? 'copied' : 'copy')}: ${name}`}>
+    {t(copied ? 'copied' : 'copy')}</button>;
 }
 
-export default function ConnectivityCard({ connectivity, running, onRefresh }) {
+export default function ConnectivityCard({ connectivity, onRefresh }) {
   const { t } = useI18n();
-  const lan = connectivity?.lan_ip;
-  const pub = connectivity?.public_ip;
   const port = connectivity?.port || '19132';
-  const lanAddr = lan ? `${lan}:${port}` : '';
-  const pubAddr = pub ? `${pub}:${port}` : '';
-
-  return (
-    <SpotlightCard className="connectivity-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          {running ? (
-            <WifiIcon size={18} className="text-emerald-400" />
-          ) : (
-            <WifiOffIcon size={18} className="text-slate-400" />
-          )}
-          <h3>{t('inviteTitle')}</h3>
-        </div>
-        {running ? (
-          <span className="flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-300">
-            <span className="h-2 w-2 rounded-full animate-pulse bg-emerald-400" />
-            {t('inviteListening', { port })}
-          </span>
-        ) : (
-          <span className="rounded-full border border-white/10 bg-black/40 px-3 py-1 text-xs font-bold text-slate-400">
-            {t('inviteStopped')}
-          </span>
-        )}
-      </div>
-
-      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-400">{t('inviteLan')}</span>
-            {lanAddr && <CopyButton value={lanAddr} label={t('copy')} copiedLabel={t('copied')} />}
-          </div>
-          <p className="mt-1 font-mono text-lg font-bold text-emerald-300">{lanAddr || '—'}</p>
-        </div>
-        <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
-              <Globe className="h-3.5 w-3.5 text-cyan-400" />
-              {t('inviteInternet')}
-            </span>
-            <div className="flex items-center gap-1.5">
-              {pubAddr && <CopyButton value={pubAddr} label={t('copy')} copiedLabel={t('copied')} />}
-              <button
-                onClick={onRefresh}
-                title={t('refresh')}
-                aria-label={t('refresh')}
-                className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white transition"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-          <p className="mt-1 font-mono text-lg font-bold text-cyan-300">{pubAddr || t('ipPublicUnavailable')}</p>
-        </div>
-      </div>
-
-      <p className="mt-3 text-xs leading-relaxed text-slate-400">
-        {t('inviteOutside', { port })}
-      </p>
-    </SpotlightCard>
-  );
+  const address = (ip) => ip ? `${ip}:${port}` : '';
+  const rows = [
+    { name: t('inviteLan'), value: address(connectivity?.lan_ip), empty: '—' },
+    { name: t('inviteInternet'), value: address(connectivity?.public_ip), empty: t('ipPublicUnavailable') }
+  ];
+  return <section className="side-section" aria-label={t('inviteTitle')}>
+    <div className="side-heading">
+      <h2>{t('inviteTitle')}</h2>
+      <button type="button" className="text-link" onClick={onRefresh}>{t('refresh')}</button>
+    </div>
+    {rows.map(({ name, value, empty }) => <div className="data-row address-row" key={name}>
+      <strong>{name}</strong>{value && <CopyButton value={value} name={name} />}
+      <p className="break">{value || empty}</p>
+    </div>)}
+    <p className="side-note">{t('inviteOutside', { port })}</p>
+  </section>;
 }

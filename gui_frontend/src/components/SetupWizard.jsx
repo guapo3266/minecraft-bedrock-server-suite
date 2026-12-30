@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { TriangleAlert, Download, Save } from 'lucide-react';
-import Stepper, { Step } from './reactbits/Stepper';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import GlassSelect from './GlassSelect';
+import { Feedback } from './DialogParts';
 import { FIELDS } from '../propsFields';
 import { useI18n } from '../i18n.jsx';
 import { pasoMaximo, ultimoPaso } from '../setupLogic';
@@ -18,8 +17,6 @@ const WIZARD_DEFAULTS = {
   'server-port': '19132',
   'max-players': '10'
 };
-
-const inputClass = 'settings-input';
 
 // ── Detección del fin de la instalación ──────────────────────────────────
 // El backend reporta el desenlace por logs "[Setup] ..." en ES/EN
@@ -54,8 +51,6 @@ export default function SetupWizard({ bdsInstalled, logs, onDone }) {
   const [installSlow, setInstallSlow] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState(null);
-  const [attempt, setAttempt] = useState(0);
-  const [resetStep, setResetStep] = useState(1);
   // Watermark de ids de log: el fin de la instalacion solo se detecta por
   // logs NUEVOS (id > marca del intento actual). Sin esto, un reintento tras
   // un fallo re-leia el log de error del intento ANTERIOR (replayeado por el
@@ -218,21 +213,12 @@ export default function SetupWizard({ bdsInstalled, logs, onDone }) {
     }
   };
 
-  // Vuelve a montar el Stepper en `paso` (tras "Finalizar" queda completado y
-  // sin contenido). `step` se fija a la vez: el Stepper nuevo no avisa de su
-  // paso inicial y nextDisabled se calculaba con el paso anterior (2026-10-21).
-  const volverAPaso = (paso) => {
-    setResetStep(paso);
-    setStep(paso);
-    setAttempt((a) => a + 1);
-  };
-
   const handleComplete = async () => {
     // Pre-chequeo local (defensa: los indicadores ya no dejan llegar aqui sin
     // BDS): vuelve al paso de instalacion con el aviso visible.
     if (!installed) {
       setCompleteError(t('setupNeedInstall'));
-      volverAPaso(2);
+      setStep(2);
       return;
     }
     setCompleting(true);
@@ -244,204 +230,85 @@ export default function SetupWizard({ bdsInstalled, logs, onDone }) {
         onDone();
       } else {
         setCompleteError(data.detail || t('setupCompleteError'));
-        volverAPaso(ultimoPaso(bdsInstalled));
+        setStep(ultimoPaso(bdsInstalled));
       }
     } catch {
       setCompleteError(t('setupNetError'));
-      volverAPaso(ultimoPaso(bdsInstalled));
+      setStep(ultimoPaso(bdsInstalled));
     } finally {
       setCompleting(false);
     }
   };
 
   const busy = installing || completing || saving;
-  const nextDisabled = (step === 1 && !saved) || (step === 2 && !bdsInstalled && !installed);
   const maxStep = pasoMaximo({ saved, installed, bdsInstalled: !!bdsInstalled });
+  const lastStep = ultimoPaso(bdsInstalled);
+  const steps = ['setupStepConfig', ...(bdsInstalled ? [] : ['setupStepInstall']), 'setupStepFinish'];
   const wizardFields = FIELDS.filter((f) => WIZARD_KEYS.includes(f.key));
 
-  return (
-    <div className="setup-view legacy-ui">
-      <div className="panel setup-panel">
-        {/* Fuera de los pasos: "Finalizar" puede devolver a otro paso y el
-            aviso antes solo existia en el paso final (no se veia nunca). */}
-        {completeError && (
-          <div role="alert" className="mb-3 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300">
-            <TriangleAlert className="mr-1 inline h-3.5 w-3.5" />
-            {completeError}
-          </div>
-        )}
-        <Stepper
-          key={attempt}
-          initialStep={resetStep}
-          onStepChange={(s) => setStep(s)}
-          onFinalStepCompleted={handleComplete}
-          backButtonText={t('setupBack')}
-          nextButtonText={t('setupNext')}
-          completeButtonText={t('setupCompleteButton')}
-          disableStepIndicators={busy}
-          canSelectStep={(s) => s <= maxStep}
-          nextButtonProps={{ disabled: nextDisabled || busy }}
-          stepCircleContainerClassName="bg-slate-900/60"
-        >
-          {/* ── Paso 1: Configuracion ── */}
-          <Step>
-            <div className="space-y-3">
-              <div className="mb-4 text-center">
-                <h1 className="text-lg font-bold text-white">{t('setupTitle')}</h1>
-                <p className="mt-1 text-xs text-slate-400">{t('setupSubtitle')}</p>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <label className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                  {t('setupLangLabel')}
-                </label>
-                <div className="flex gap-2">
-                  {['es', 'en'].map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setLang(code)}
-                      className={`rounded-lg px-3 py-1 text-xs font-bold transition ${
-                        lang === code
-                          ? 'bg-[#5227FF] text-white shadow-[0_0_14px_rgba(82,39,255,0.45)]'
-                          : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      {code.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              </div>
+  return <div className="setup-panel">
+    <h1>{t('setupTitle')}</h1>
+    <ol className="step-list">
+      {steps.map((key, index) => <li key={key}><button type="button" aria-current={step === index + 1 ? 'step' : undefined}
+        disabled={busy || index + 1 > maxStep} onClick={() => setStep(index + 1)}>{index + 1}. {t(key)}</button></li>)}
+    </ol>
+    {/* Fuera de los pasos: "Finalizar" puede devolver a otro paso y el aviso
+        antes solo existía en el paso final (no se veía nunca). */}
+    {completeError && <p role="alert" className="feedback error">{completeError}</p>}
 
-              {wizardFields.map((f) => (
-                <div key={f.key} className="settings-field">
-                  <label htmlFor={`setup-${f.key}`} className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                    {t(f.label)}
-                  </label>
-                  {f.type === 'select' ? (
-                    <GlassSelect
-                      id={`setup-${f.key}`}
-                      label={t(f.label)}
-                      value={values[f.key] || ''}
-                      onChange={value => setValue(f.key, value)}
-                      options={f.options.map(value => ({ id: value, label: value }))}
-                    />
-                  ) : (
-                    <input
-                      id={`setup-${f.key}`}
-                      type={f.type === 'number' ? 'number' : 'text'} autoComplete="off"
-                      min={f.min}
-                      max={f.max}
-                      value={values[f.key] || ''}
-                      onChange={(e) => setValue(f.key, e.target.value)}
-                      className={inputClass}
-                    />
-                  )}
-                </div>
-              ))}
-
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={saving}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-4 py-2 text-xs font-bold text-black shadow-[0_0_20px_rgba(6,182,212,0.4)] hover:brightness-110 disabled:opacity-50"
-                >
-                  <Save className="h-4 w-4 text-black" />
-                  {saving ? t('saving') : t('setupSaveConfig')}
-                </button>
-                {saveResult && (
-                  <div aria-live="polite" className={`mt-2 rounded-lg border px-3 py-2 text-xs font-semibold ${saveResult.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/40 bg-rose-500/10 text-rose-300'}`}>
-                    {!saveResult.ok && <TriangleAlert className="mr-1 inline h-3.5 w-3.5" />}
-                    {saveResult.message}
-                  </div>
-                )}
-                {!saved && (
-                  <p className="mt-2 text-center text-[11px] text-slate-400">{t('setupNextHint')}</p>
-                )}
-              </div>
-            </div>
-          </Step>
-
-          {/* ── Paso 2: Instalar BDS (solo instalaciones sin ejecutable) ── */}
-          {!bdsInstalled && (
-            <Step>
-              <div className="space-y-3">
-                <p className="text-xs text-slate-300">
-                  {t('setupBdsMissing')}
-                </p>
-                <button
-                  type="button"
-                  onClick={handleInstall}
-                  disabled={installing || installed}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#5227FF] px-4 py-2 text-xs font-bold text-white shadow-[0_0_20px_rgba(82,39,255,0.45)] hover:brightness-110 disabled:opacity-50"
-                >
-                  <Download className="h-4 w-4" />
-                  {installing ? t('setupInstalling') : installed ? t('setupBdsPresent') : t('setupInstall')}
-                </button>
-
-                {installResult && (
-                  <div aria-live="polite" className={`rounded-lg border px-3 py-2 text-xs font-semibold ${installResult.ok ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-rose-500/40 bg-rose-500/10 text-rose-300'}`}>
-                    {!installResult.ok && <TriangleAlert className="mr-1 inline h-3.5 w-3.5" />}
-                    {installResult.message}
-                  </div>
-                )}
-
-                {/* Sin confirmacion tras INSTALL_SLOW_NOTICE_MS: "sigue en
-                    progreso" + comprobacion/reintento MANUAL (el backend nunca
-                    se relanza automaticamente desde aqui) */}
-                {installing && installSlow && (
-                  <div role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-                    <p className="font-semibold text-amber-300">
-                      <TriangleAlert className="mr-1 inline h-3.5 w-3.5" />
-                      {t('setupInstallSlow')}
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={handleCheckInstallStatus}
-                        className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 font-bold text-slate-200 transition hover:bg-white/15 hover:text-white"
-                      >
-                        {t('setupCheckStatus')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleInstall}
-                        className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-bold text-amber-200 transition hover:bg-amber-500/25"
-                      >
-                        {t('setupInstallRetry')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="rounded-lg border border-white/10 bg-black/60 p-2">
-                  <p className="mb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">{t('setupInstallProgress')}</p>
-                  <div className="max-h-40 overflow-y-auto font-mono text-[10px] leading-relaxed text-slate-300">
-                    {setupLogs.length === 0 ? (
-                      <span className="text-slate-600">{installing ? t('setupInstalling') : '—'}</span>
-                    ) : (
-                      setupLogs.map((l) => <div key={l.id ?? `${l.time}-${l.text}`}>{l.time} {l.text}</div>)
-                    )}
-                  </div>
-                </div>
-              </div>
-            </Step>
-          )}
-
-          {/* ── Paso final: Finalizar ── */}
-          <Step>
-            <div className="space-y-3 text-center">
-              <p className="text-xs text-slate-300">{t('setupFinalText')}</p>
-            </div>
-          </Step>
-        </Stepper>
-      </div>
-
-      {completing && (
-        <div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md">
-          <p className="animate-pulse text-sm font-bold text-white">{t('setupCompleting')}</p>
+    {/* ── Paso 1: Configuración ── */}
+    {step === 1 && <div className="step-body">
+      <div>
+        <div className="settings-field">
+          <label htmlFor="setup-language">{t('setupLangLabel')}</label>
+          <GlassSelect id="setup-language" label={t('setupLangLabel')} value={lang} onChange={setLang}
+            options={[{ id: 'es', label: 'Español' }, { id: 'en', label: 'English' }]} />
         </div>
-      )}
+        {wizardFields.map((f) => <div key={f.key} className="settings-field">
+          <label htmlFor={`setup-${f.key}`}>{t(f.label)}</label>
+          {f.type === 'select' ? <GlassSelect id={`setup-${f.key}`} label={t(f.label)} value={values[f.key] || ''}
+            onChange={value => setValue(f.key, value)} options={f.options.map(value => ({ id: value, label: value }))} />
+            : <input id={`setup-${f.key}`} type={f.type === 'number' ? 'number' : 'text'} autoComplete="off" min={f.min} max={f.max}
+              value={values[f.key] || ''} onChange={(e) => setValue(f.key, e.target.value)} className="settings-input" />}
+        </div>)}
+      </div>
+      <div className="setup-actions">
+        <button type="button" className={`button ${saved ? '' : 'primary'}`} onClick={handleSave} disabled={saving}>{t(saving ? 'saving' : 'setupSaveConfig')}</button>
+        {!saved && !saveResult && <p className="muted">{t('setupNextHint')}</p>}
+        <Feedback result={saveResult} />
+      </div>
+    </div>}
+
+    {/* ── Paso 2: Instalar BDS (solo instalaciones sin ejecutable) ── */}
+    {step === 2 && !bdsInstalled && <div className="step-body">
+      <p>{t('setupBdsMissing')}</p>
+      <div className="setup-actions">
+        <button type="button" className={`button ${installed ? '' : 'primary'}`} onClick={handleInstall} disabled={installing || installed}>
+          {t(installing ? 'setupInstalling' : installed ? 'setupBdsPresent' : 'setupInstall')}</button>
+      </div>
+      <Feedback result={installResult} />
+      {/* Sin confirmación tras INSTALL_SLOW_NOTICE_MS: "sigue en progreso" +
+          comprobación/reintento MANUAL (nunca se relanza desde aquí solo) */}
+      {installing && installSlow && <div role="status">
+        <p className="warning-text">{t('setupInstallSlow')}</p>
+        <div className="setup-actions">
+          <button type="button" className="button" onClick={handleCheckInstallStatus}>{t('setupCheckStatus')}</button>
+          <button type="button" className="button" onClick={handleInstall}>{t('setupInstallRetry')}</button>
+        </div>
+      </div>}
+      {setupLogs.length > 0 && <div className="setup-log" role="log" aria-label={t('setupInstallProgress')} tabIndex={0}>
+        {setupLogs.map((l) => <div key={l.id ?? `${l.time}-${l.text}`}>{l.time} {l.text}</div>)}
+      </div>}
+    </div>}
+
+    {/* ── Paso final ── */}
+    {step === lastStep && <div className="step-body"><p>{t('setupFinalText')}</p></div>}
+
+    <div className="step-footer">
+      {step > 1 && <button type="button" className="button" onClick={() => setStep(step - 1)} disabled={busy}>{t('setupBack')}</button>}
+      {step < lastStep ? <button type="button" className={`button ${step < maxStep ? 'primary' : ''}`} onClick={() => setStep(step + 1)}
+        disabled={busy || step >= maxStep}>{t('setupNext')}</button>
+        : <button type="button" className="button primary" onClick={handleComplete} disabled={busy}>{t(completing ? 'setupCompleting' : 'setupCompleteButton')}</button>}
     </div>
-  );
+  </div>;
 }

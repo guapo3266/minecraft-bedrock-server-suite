@@ -1,26 +1,18 @@
 import { useI18n } from '../i18n.jsx';
+import { formatDuration, serverState } from '../statusLogic.js';
 
-function formatUptime(totalSeconds) {
-  if (!totalSeconds || totalSeconds < 0) return '00:00';
-  const h = Math.floor(totalSeconds / 3600);
-  const m = Math.floor((totalSeconds % 3600) / 60);
-  const s = totalSeconds % 60;
-  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
-  return `${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
-}
+const STATE_KEYS = { online: 'serverStatusOnline', offline: 'serverStatusOffline', starting: 'serverStatusStarting' };
 
-// Sin un estado reciente recibido por WS, no presentar el último dato como
-// estado en vivo. Desconectar la GUI NO equivale a detener el proceso BDS.
+// La latencia de la GUI queda como descripción emergente: es un dato de
+// diagnóstico y no se anuncia con cada pulso.
 export default function ServerStatus({ status, connectionState = 'connecting', latency = null }) {
   const { t } = useI18n();
-  const connected = connectionState === 'connected';
-  const state = connected ? (status.backup_in_progress ? 'backup' : status.running ? 'online' : 'offline') : 'reconnecting';
-  const key = connected ? (state === 'backup' ? 'serverStatusBackup' : state === 'online' ? 'serverStatusOnline' : 'serverStatusOffline')
-    : connectionState === 'connecting' ? 'guiConnecting' : 'guiReconnecting';
-  return <div className={`status-badge ${state}`} data-connection={connectionState} title={connected ? undefined : t('guiConnectionUnknown')}>
-    <span className="status-dot" aria-hidden="true" />
-    <span className="status-label" role="status">{t(key)}</span>
-    {connected && status.running && status.uptime > 0 && <span className="server-uptime">{formatUptime(status.uptime)}</span>}
-    {connected && status.running && latency !== null && <span className="server-latency" title={t('latency', { ms: latency })}>{latency} ms</span>}
+  const state = serverState(status, connectionState);
+  const key = STATE_KEYS[state] || (connectionState === 'connecting' ? 'guiConnecting' : 'guiReconnecting');
+  return <div className={`status-badge ${state}`} data-connection={connectionState}
+    title={state === 'online' && latency !== null ? t('latency', { ms: latency }) : undefined}>
+    <h1><span className="status-dot" aria-hidden="true" /><span className="status-label" role="status">{t(key)}</span></h1>
+    {state === 'online' && status.uptime > 0 && <p className="server-uptime">{t('uptimeSince', { time: formatDuration(status.uptime) })}</p>}
+    {connectionState === 'reconnecting' && <p>{t('guiConnectionUnknown')}</p>}
   </div>;
 }

@@ -33,11 +33,11 @@ describe('actualizador de la suite', () => {
     }
     expect([...ACTIVE_PHASES].filter(phase => FINAL_PHASES.has(phase))).toEqual([]);
   });
-  it('bloquea los cuatro controles mientras se actualiza la suite', () => {
+  it('bloquea todos los controles mientras se actualiza la suite', () => {
     for (const running of [false, true]) {
       const html = render(<ControlsBar status={{ running, suite_update_in_progress: true }} onAction={() => {}} />);
       const buttons = html.match(/<button\b[^>]*>/g);
-      expect(buttons).toHaveLength(4);
+      expect(buttons).toHaveLength(running ? 3 : 2);
       expect(buttons.every(button => button.includes('disabled=""'))).toBe(true);
     }
   });

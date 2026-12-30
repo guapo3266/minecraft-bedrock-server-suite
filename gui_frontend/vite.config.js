@@ -1,6 +1,5 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
 
 const readJson = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
@@ -13,7 +12,7 @@ if ([packageInfo.version, lock.version, lock.packages[''].version].some(value =>
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
   server: {
     port: 5173,
     proxy: {

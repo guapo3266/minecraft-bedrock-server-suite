@@ -11,15 +11,15 @@ describe('estado confirmado del servidor vs. conexión de la GUI', () => {
   it('conectado conserva estado, uptime y latencia', () => {
     const html = render({ connectionState: 'connected' });
     expect(html).toContain(STRINGS.es.serverStatusOnline);
-    expect(html).toContain('1h 02m 03s');
-    expect(html).toContain('12 ms');
+    expect(html).toContain('1 h 02 min');
+    expect(html).toMatch(/title="[^"]*12 ms"/);
   });
   it('antes del primer init no afirma que BDS esté detenido', () => {
     const html = render({ status: { running: false } });
     expect(html).toContain(STRINGS.es.guiConnecting);
     expect(html).not.toContain(`>${STRINGS.es.serverStatusOffline}<`);
     expect(html).not.toContain('server-uptime');
-    expect(html).not.toContain('server-latency');
+    expect(html).not.toContain(' ms');
   });
   it.each([
     { running: true, backup_in_progress: false, uptime: 3723 },
@@ -33,27 +33,27 @@ describe('estado confirmado del servidor vs. conexión de la GUI', () => {
       expect(html).not.toContain(`>${STRINGS.es[key]}<`);
     }
     expect(html).not.toContain('server-uptime');
-    expect(html).not.toContain('server-latency');
+    expect(html).not.toContain(' ms');
   });
   it('un estado conectado y detenido es distinto de una desconexión', () => {
     const html = render({ status: { running: false }, connectionState: 'connected' });
     expect(html).toContain(`>${STRINGS.es.serverStatusOffline}<`);
     expect(html).not.toContain(STRINGS.es.guiReconnecting);
-    expect(html).not.toContain('server-latency');
+    expect(html).not.toContain(' ms');
   });
-  it('mantiene el indicador de backup solo con datos confirmados', () => {
-    const html = render({ status: { ...status, backup_in_progress: true }, connectionState: 'connected' });
-    expect(html).toContain('status-badge backup');
-    expect(html).toContain(STRINGS.es.serverStatusBackup);
+  it('durante el backup inicial BDS todavía no está en línea', () => {
+    const html = render({ status: { ...status, initial_backup_in_progress: true }, connectionState: 'connected' });
+    expect(html).toContain(STRINGS.es.serverStatusStarting);
+    expect(html).not.toContain(`>${STRINGS.es.serverStatusOnline}<`);
   });
   it('no inventa una latencia si aún no hubo pong tras reconectar', () => {
-    expect(render({ connectionState: 'connected', latency: null })).not.toContain('server-latency');
+    expect(render({ connectionState: 'connected', latency: null })).not.toContain(' ms');
     expect(render({ connectionState: 'connected', latency: 0 })).toContain('0 ms');
   });
   it('no anuncia cada tick del uptime en el área live', () => {
     const html = render({ connectionState: 'connected' });
     const live = html.match(/role="status">([^<]*)<\/span>/)?.[1];
     expect(live).toBe(STRINGS.es.serverStatusOnline);
-    expect(live).not.toContain('1h');
+    expect(live).not.toMatch(/\d/);
   });
 });

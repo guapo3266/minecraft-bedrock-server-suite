@@ -1,45 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { X, Save, TriangleAlert, CalendarClock, CircleCheck as FilledCheckedIcon } from 'lucide-react';
-import SpotlightCard from './reactbits/SpotlightCard';
-import TiltCard from './hover/TiltCard';
-import ShinyText from './reactbits/ShinyText';
-import Magnet from './reactbits/Magnet';
+import { useState, useEffect } from 'react';
 import Modal from './Modal';
+import { DialogHeading, Feedback, Switch } from './DialogParts';
 import { useI18n } from '../i18n.jsx';
-
-const inputClass = 'settings-input';
-
-function SectionTitle({ children }) {
-  return (
-    <p className="pt-1 text-[11px] font-bold uppercase tracking-widest text-cyan-400/80">
-      {children}
-    </p>
-  );
-}
-
-function Toggle({ id, on, onClick }) {
-  return (
-    <button
-      type="button"
-      id={id}
-      role="switch"
-      aria-checked={on === true}
-      onClick={onClick}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-300 ${
-        on
-          ? 'bg-emerald-500/80 shadow-[0_0_10px_rgba(16,185,129,0.5)]'
-          : 'bg-slate-700'
-      }`}
-    >
-      <motion.span
-        layout
-        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow ${on ? 'left-[22px]' : 'left-0.5'}`}
-      />
-    </button>
-  );
-}
 
 export default function ScheduleModal({ isOpen, onClose, config }) {
   const { t } = useI18n();
@@ -91,158 +53,27 @@ export default function ScheduleModal({ isOpen, onClose, config }) {
     }
   };
 
-  return (
-    <Modal onClose={onClose} label={t('schedTitle')} className="max-w-lg border-cyan-500/40 flex max-h-[85vh] flex-col">
-          <div className="flex items-center justify-between border-b border-white/10 pb-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20 border border-cyan-500/40 shadow-[0_0_20px_rgba(6,182,212,0.3)]">
-                <CalendarClock className="h-5 w-5 text-cyan-400" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-white">{t('schedTitle')}</h2>
-                <p className="text-xs text-slate-400">{t('schedSubtitle')}</p>
-              </div>
-            </div>
-            <button
-              onClick={onClose}
-              aria-label={t('close')}
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+  const row = (id, labelKey, control) => <div className="settings-field"><label htmlFor={id}>{t(labelKey)}</label>{control}</div>;
+  const input = (id, key, props) => <input id={id} autoComplete="off" className="settings-input" value={values[key] ?? ''}
+    onChange={(e) => setValue(key, e.target.value)} {...props} />;
+  const toggle = (id, key) => <Switch id={id} on={values[key] === true} onChange={(on) => setValue(key, on)} />;
 
-          <div className="my-4 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1">
-            <TiltCard>
-              <SpotlightCard spotlightColor="rgba(6, 182, 212, 0.12)">
-                <div className="grid grid-cols-1 gap-3">
-                  <SectionTitle>{t('schedBackupsSection')}</SectionTitle>
-
-                  <div className="settings-field">
-                    <label
-                      htmlFor="sched-interval"
-                      className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      {t('schedInterval')}
-                    </label>
-                    <input
-                      id="sched-interval"
-                      type="number" autoComplete="off"
-                      min={5}
-                      max={1440}
-                      value={values.backup_interval_min ?? ''}
-                      onChange={(e) => setValue('backup_interval_min', e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-
-                  <div className="settings-field">
-                    <label
-                      htmlFor="sched-only-players"
-                      className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      {t('schedOnlyPlayers')}
-                    </label>
-                    <Toggle
-                      id="sched-only-players"
-                      on={values.backup_only_with_players === true}
-                      onClick={() => setValue('backup_only_with_players', !values.backup_only_with_players)}
-                    />
-                  </div>
-
-                  <div className="settings-field">
-                    <label
-                      htmlFor="sched-daily-backup"
-                      className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      {t('schedDailyBackupTime')}
-                    </label>
-                    <input
-                      id="sched-daily-backup"
-                      type="time" autoComplete="off"
-                      value={values.daily_backup_time ?? ''}
-                      onChange={(e) => setValue('daily_backup_time', e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-
-                  <SectionTitle>{t('schedWatchdogSection')}</SectionTitle>
-
-                  <div className="settings-field">
-                    <label
-                      htmlFor="sched-auto-restart"
-                      className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      {t('schedAutoRestart')}
-                    </label>
-                    <Toggle
-                      id="sched-auto-restart"
-                      on={values.auto_restart_on_crash === true}
-                      onClick={() => setValue('auto_restart_on_crash', !values.auto_restart_on_crash)}
-                    />
-                  </div>
-
-                  <div className="settings-field">
-                    <label
-                      htmlFor="sched-daily-restart"
-                      className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                    >
-                      {t('schedDailyRestartTime')}
-                    </label>
-                    <input
-                      id="sched-daily-restart"
-                      type="time" autoComplete="off"
-                      value={values.daily_restart_time ?? ''}
-                      onChange={(e) => setValue('daily_restart_time', e.target.value)}
-                      className={inputClass}
-                    />
-                  </div>
-                </div>
-              </SpotlightCard>
-            </TiltCard>
-
-            {result && (
-              <div
-                aria-live="polite"
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  result.ok
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                }`}
-              >
-                {result.ok ? (
-                  <FilledCheckedIcon size={18} className="text-emerald-400" />
-                ) : (
-                  <TriangleAlert className="h-4 w-4 shrink-0" />
-                )}
-                <span className="break-all">{result.message}</span>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-300">
-              <CalendarClock className="h-4 w-4 shrink-0" />
-              <span>{t('schedAppliesNow')}</span>
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-3 border-t border-white/10 pt-4">
-            <button
-              onClick={onClose}
-              className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-bold text-slate-300 transition duration-200 hover:border-white/25 hover:bg-white/15 hover:text-white active:scale-95 active:bg-white/25"
-            >
-              {t('cancel')}
-            </button>
-            <Magnet>
-              <button
-                onClick={handleSave}
-                disabled={saving}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2 text-xs font-bold text-black shadow-[0_0_20px_rgba(6,182,212,0.4)] hover:brightness-110 disabled:opacity-50"
-              >
-                <Save className="h-4 w-4 text-black" />
-                <ShinyText text={saving ? t('saving') : t('save')} />
-              </button>
-            </Magnet>
-          </div>
-    </Modal>
-  );
+  return <Modal onClose={onClose} label={t('schedTitle')}>
+    <DialogHeading title={t('schedTitle')} onClose={onClose} />
+    <div className="dialog-body">
+      <h3 className="form-section">{t('schedBackupsSection')}</h3>
+      {row('sched-interval', 'schedInterval', input('sched-interval', 'backup_interval_min', { type: 'number', min: 5, max: 1440 }))}
+      {row('sched-only-players', 'schedOnlyPlayers', toggle('sched-only-players', 'backup_only_with_players'))}
+      {row('sched-daily-backup', 'schedDailyBackupTime', input('sched-daily-backup', 'daily_backup_time', { type: 'time' }))}
+      <h3 className="form-section">{t('schedWatchdogSection')}</h3>
+      {row('sched-auto-restart', 'schedAutoRestart', toggle('sched-auto-restart', 'auto_restart_on_crash'))}
+      {row('sched-daily-restart', 'schedDailyRestartTime', input('sched-daily-restart', 'daily_restart_time', { type: 'time' }))}
+      <p className="dialog-note">{t('schedAppliesNow')}</p>
+      <Feedback result={result} className="dialog-note" />
+    </div>
+    <div className="dialog-actions">
+      <button type="button" className="button" onClick={onClose}>{t('cancel')}</button>
+      <button type="button" className="button primary" onClick={handleSave} disabled={saving}>{t(saving ? 'saving' : 'save')}</button>
+    </div>
+  </Modal>;
 }

@@ -45,7 +45,7 @@ export function useAppearance(notify) {
     root.dataset.readability = settings.readability ? 'protected' : 'free';
     root.style.colorScheme = settings.theme;
     root.style.setProperty('--material-opacity', String((100 - settings.transparency) / 100));
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.theme === 'dark' ? '#0b1921' : '#dcebf1');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', settings.theme === 'dark' ? '#17191c' : '#f7f8f9');
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
     catch {
       if (!warning.current) { warning.current = true; notifyRef.current('appearanceSaveError', 'error'); }

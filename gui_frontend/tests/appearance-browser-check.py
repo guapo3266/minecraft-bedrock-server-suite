@@ -1,6 +1,7 @@
 """QA opt-in del frontend compilado, SIN backend real ni procesos BDS.
 
-Requiere Playwright Python + Chrome local (no es parte del runner Vitest).
+Requiere Playwright Python + Chrome local (no es parte del runner Vitest): usa el
+intérprete donde esté instalado Playwright.
 Ejecutar después de npm run build:
     python gui_frontend/tests/appearance-browser-check.py
 API y WebSocket se interceptan en el navegador con datos ficticios.
@@ -91,6 +92,9 @@ class Fixtures:
         elif path == "/api/backups":
             data = {"backups": [{"filename": f"auto_backup_demo_manual_20261012_{i}.zip",
                                  "date": f"2026-10-12 {19-i:02}:00:00", "size_mb": 24.6 + i} for i in range(3)]}
+        elif path == "/api/backups/location":
+            data = {"backup_dir": "D:\\Backups\\Mundo de prueba", "default_backup_dir": "C:\\Backups\\Mundo de prueba",
+                    "root": "D:\\Backups", "custom": True, "exists": True, "server_name": "Mundo de prueba"}
         elif path == "/api/players":
             data = {"allow_list_enabled": True, "known": [
                 {"name": name, "permission": "operator" if i == 0 else "member", "online": True,
@@ -128,7 +132,7 @@ class Fixtures:
 
 def screenshot(page, name):
     # Esperar un estado observable, no capturar a mitad de una transición.
-    page.wait_for_function("""() => [...document.querySelectorAll('.dialog,.modal-backdrop,.glass-menu')]
+    page.wait_for_function("""() => [...document.querySelectorAll('.dialog,.modal-overlay,.glass-menu')]
       .filter(el => el.getClientRects().length).every(el => Number(getComputedStyle(el).opacity) > .995)""")
     page.screenshot(path=str(OUT / name))
 
@@ -145,9 +149,63 @@ def open_appearance(page, english=False):
     page.get_by_role("button", name="Customize" if english else "Personalizar", exact=True).click()
 
 
+def switch_language(page, english):
+    """El idioma se cambia desde el menú Más, con el nombre del idioma de destino."""
+    page.get_by_role("button", name="Más acciones" if english else "More actions", exact=True).click()
+    page.get_by_role("menuitem", name="Switch to English" if english else "Cambiar a español", exact=True).click()
+    expect(page.locator("html")).to_have_attribute("lang", "en" if english else "es")
+
+
+def upload_wallpaper(page):
+    """Sube una foto generada; el vidrio y sus ajustes solo existen con foto."""
+    image = page.evaluate("""() => { const c=document.createElement('canvas'); c.width=1600; c.height=900;
+      const ctx=c.getContext('2d'), g=ctx.createLinearGradient(0,0,1600,900);
+      g.addColorStop(0,'#fdfdfd'); g.addColorStop(.5,'#91bcca'); g.addColorStop(1,'#132138');
+      ctx.fillStyle=g; ctx.fillRect(0,0,1600,900); return c.toDataURL('image/png').split(',')[1]; }""")
+    wallpaper = OUT / "wallpaper.png"
+    wallpaper.write_bytes(base64.b64decode(image))
+    page.locator("#background-file").set_input_files(str(wallpaper))
+    expect(page.locator(".appearance-preview img")).to_be_visible()
+    return wallpaper
+
+
+def check_text_contrast(page):
+    """Mide la hoja compuesta en pantalla (no la fórmula) contra los textos."""
+    page.wait_for_function("document.documentElement.style.getPropertyValue('--reading-sheet') !== ''")
+    page.wait_for_function("!document.querySelector('.glass-stage').readabilityMetrics.pending")
+    page.wait_for_timeout(300)
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    # Solo la hoja y el fondo: ni textos ni el aviso flotante de "Fondo guardado".
+    hidden = page.add_style_tag(content=".app-sheet > *, .toast { visibility: hidden !important }")
+    box = page.locator(".app-sheet").bounding_box()
+    shot = base64.b64encode(page.screenshot(clip=box)).decode()
+    hidden.evaluate("el => el.remove()")
+    worst = page.evaluate("""async shot => {
+      const image = new Image(); image.src = 'data:image/png;base64,' + shot; await image.decode();
+      const c = document.createElement('canvas'); c.width = image.width; c.height = image.height;
+      const ctx = c.getContext('2d'); ctx.drawImage(image, 0, 0);
+      const lum = rgb => rgb.reduce((s, v, i) => { v /= 255;
+        return s + (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][i]; }, 0);
+      const css = getComputedStyle(document.documentElement);
+      const texts = ['text', 'muted', 'acc', 'green', 'red', 'amber'].map(name => {
+        const hex = css.getPropertyValue('--' + name).trim();
+        return lum([1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)));
+      });
+      let worst = 21; const px = ctx.getImageData(0, 0, c.width, c.height).data;
+      // El margen descarta las esquinas redondeadas y el borde de la hoja.
+      for (let y = 18; y < c.height - 18; y += 6) for (let x = 18; x < c.width - 18; x += 6) {
+        const i = (y * c.width + x) * 4, bg = lum([px[i], px[i + 1], px[i + 2]]);
+        for (const fg of texts) worst = Math.min(worst, (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05));
+      }
+      return worst;
+    }""", shot)
+    assert worst >= 4.5, f"contraste {worst:.2f}"
+    return round(worst, 2)
+
+
 def check_console_visible(page):
-    # Sin desplazar la página: logs y entrada completos dentro del área útil,
-    # por encima del dock. No basta con que existan en el DOM.
+    # Sin desplazar la página: logs y entrada completos dentro del área útil.
+    # No basta con que existan en el DOM.
     page.locator(".main-content").evaluate("el => { el.scrollTop = 0 }")
     page.wait_for_function("""() => {
       const main = document.querySelector('.main-content').getBoundingClientRect();
@@ -160,19 +218,20 @@ def check_console_visible(page):
 def check_connection(page, fake):
     before = len(fake.mutations)
     previous_sockets = len(fake.sockets)
-    expect(page.locator(".server-latency")).to_be_visible()
+    expect(page.locator(".status-badge")).to_have_attribute("title", re.compile(r"\d+ ms"))
     fake.auto_init = False
     fake.reply_pings = False
     fake.sockets[-1].close(code=1011, reason="QA disconnect")
-    expect(page.locator(".status-label")).to_have_text("Reconectando GUI…")
-    expect(page).to_have_title(re.compile("Reconectando GUI"))
-    expect(page.locator(".server-latency")).to_have_count(0)
+    expect(page.locator(".status-label")).to_have_text("Reconectando…")
+    expect(page).to_have_title(re.compile("Reconectando"))
+    expect(page.locator(".status-badge")).not_to_have_attribute("title", re.compile("ms"))
     expect(page.locator(".server-uptime")).to_have_count(0)
     # No confundir pérdida del canal con apagado de BDS ni enviar un stop.
-    expect(page.get_by_role("button", name="Iniciar", exact=True)).to_be_disabled()
-    page.get_by_role("button", name="EN", exact=True).click()
-    expect(page.locator(".status-label")).to_have_text("Reconnecting GUI…")
-    page.get_by_role("button", name="ES", exact=True).click()
+    expect(page.get_by_role("button", name="Iniciar", exact=True)).to_have_count(0)
+    expect(page.locator(".status-players")).to_have_count(0)
+    switch_language(page, english=True)
+    expect(page.locator(".status-label")).to_have_text("Reconnecting…")
+    switch_language(page, english=False)
     screenshot(page, "connection-reconnecting.png")
     expect(page.get_by_role("log")).to_contain_text("QA esperando init")
     assert len(fake.sockets) == previous_sockets + 1
@@ -181,15 +240,15 @@ def check_connection(page, fake):
     fake.status["uptime"] = 42
     fake.send_init(fake.sockets[-1])
     expect(page.locator(".status-label")).to_have_text("En línea")
-    expect(page.locator(".server-uptime")).to_have_text("00m 42s")
-    expect(page.locator(".server-latency")).to_have_count(0)
+    expect(page.locator(".server-uptime")).to_have_text("Desde hace 42 s")
+    expect(page.locator(".status-badge")).not_to_have_attribute("title", re.compile("ms"))
     fake.reply_pings = True
     fake.auto_init = True
     fake.sockets[-1].send('{"type":"pong"}')
-    expect(page.locator(".server-latency")).to_be_visible()
+    expect(page.locator(".status-badge")).to_have_attribute("title", re.compile(r"\d+ ms"))
     fake.status.update(running=False, uptime=0)
     fake.sockets[-1].send(json.dumps({"type": "status", "data": fake.status}))
-    expect(page.locator(".status-label")).to_have_text("Detenido")
+    expect(page.locator(".status-label")).to_have_text("Apagado")
     expect(page).to_have_title("Servidor • Apagado")
     expect(page.get_by_role("button", name="Iniciar", exact=True)).to_be_enabled()
     fake.status.update(running=True, uptime=3723)
@@ -223,9 +282,9 @@ def check_action_menus(page, fake):
     expect(page.get_by_role("button", name="Enviar", exact=True)).to_be_focused()
     quick.focus(); quick.press("Enter"); page.keyboard.press("Shift+Tab")
     expect(menu).to_have_count(0)
-    expect(page.get_by_role("textbox", name="Enviar", exact=True)).to_be_focused()
+    expect(page.get_by_role("textbox", name="Comando", exact=True)).to_be_focused()
     quick.focus(); quick.press("Enter")
-    page.get_by_role("textbox", name="Buscar en logs…", exact=True).focus()
+    page.get_by_role("searchbox", name="Buscar en logs…", exact=True).focus()
     expect(menu).to_have_count(0)
     assert len(fake.mutations) == before
     # Solo Enter sobre una opción ejecuta; abrir/navegar/cerrar no lo hace.
@@ -243,46 +302,43 @@ def check_action_menus(page, fake):
     backup = triggers.nth(1)
     menu = page.get_by_role("menu", name="Acciones", exact=True)
     download = menu.get_by_role("menuitem", name="Descargar", exact=True)
-    verify = menu.get_by_role("menuitem", name="Verificar integridad", exact=True)
     delete = menu.get_by_role("menuitem", name="Eliminar", exact=True)
     backup.focus(); backup.press("Enter")
     expect(download).to_be_focused()
-    for key, item in [("ArrowDown", verify), ("Home", download), ("ArrowUp", delete),
-                      ("ArrowDown", download), ("End", delete)]:
+    # Verificar y Restaurar ya están en la fila: el menú no los repite.
+    expect(menu.get_by_role("menuitem")).to_have_count(2)
+    for key, item in [("ArrowDown", delete), ("ArrowDown", download), ("ArrowUp", delete),
+                      ("Home", download), ("End", delete)]:
         page.keyboard.press(key)
         expect(item).to_be_focused()
     screenshot(page, "backup-menu-keyboard.png")
     page.keyboard.press("Escape")
     expect(menu).to_have_count(0)
     expect(backup).to_be_focused()
-    backup.press("Enter"); page.keyboard.press("Tab")
-    expect(menu).to_have_count(0)
-    expect(triggers.nth(2)).to_be_focused()
-    backup.focus(); backup.press("Enter"); page.keyboard.press("Shift+Tab")
-    expect(menu).to_have_count(0)
-    expect(triggers.first).to_be_focused()
-    backup.focus(); backup.press("Enter"); page.keyboard.press("End"); page.keyboard.press("Enter")
+    backup.press("Enter"); page.keyboard.press("End"); page.keyboard.press("Enter")
     expect(page.get_by_role("dialog", name="¿Eliminar este backup?", exact=True)).to_be_visible()
     page.get_by_role("button", name="Cancelar", exact=True).click()
     expect(backup).to_be_focused()
     assert len(fake.mutations) == before + 1
 
-    # Una opción ocupada se omite al usar flechas; verificar sí conserva
-    # su POST y nunca dispara restauración/eliminación accidentalmente.
-    fake.defer_verify = True
-    backup.press("Enter"); page.keyboard.press("ArrowDown"); page.keyboard.press("Enter")
-    expect(menu).to_have_count(0)
-    expect(backup).to_be_focused()
-    backup.press("Enter")
-    expect(verify).to_be_disabled()
-    expect(download).to_be_focused()
-    page.keyboard.press("ArrowDown")
-    expect(menu.get_by_role("menuitem", name="Reestablecer", exact=True)).to_be_focused()
+    # Con el servidor encendido, Restaurar avisa y no envía nada.
+    row = page.locator(".data-table tbody tr").nth(1)
+    row.get_by_role("button", name=re.compile("^Restaurar")).click()
+    expect(page.get_by_role("dialog", name="El servidor está encendido", exact=True)).to_be_visible()
     page.keyboard.press("Escape")
-    expect(backup).to_be_focused()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert len(fake.mutations) == before + 1
+
+    # Verificar se bloquea en su fila mientras responde y solo hace su POST.
+    fake.defer_verify = True
+    verify = row.get_by_role("button", name=re.compile("^Verificar"))
+    verify.click()
+    expect(verify).to_be_disabled()
+    expect(page.locator(".data-table tbody tr").nth(0).get_by_role("button", name=re.compile("^Verificar"))).to_be_enabled()
     assert len(fake.mutations) == before + 2
     assert fake.mutations[-1]["path"].endswith("/verify")
     fake.verify_routes.pop().fulfill(status=200, content_type="application/json", body='{"status":"ok"}')
+    expect(verify).to_be_enabled()
     fake.defer_verify = False
     page.get_by_role("tab", name="Servidor", exact=True).click()
 
@@ -298,7 +354,7 @@ def check_initial_connection(browser, url, errors):
     try:
         page.goto(url)
         expect(page.get_by_role("log")).to_contain_text("QA esperando init")
-        expect(page.locator(".status-label")).to_have_text("Conectando GUI…")
+        expect(page.locator(".status-label")).to_have_text("Conectando…")
         # Capturar la instancia ya creada: route_web_socket instala su propio
         # constructor, por lo que envolver WebSocket en init_script sería frágil.
         cdp = context.new_cdp_session(page)
@@ -315,13 +371,13 @@ def check_initial_connection(browser, url, errors):
         expect(page.locator(".status-badge")).to_have_attribute("data-connection", "connecting")
         # Ni un pong ni un init sin status confirman que BDS esté encendido.
         fake.sockets[-1].send('{"type":"pong"}')
-        expect(page.locator(".status-label")).to_have_text("Conectando GUI…")
-        expect(page.locator(".server-latency")).to_have_count(0)
+        expect(page.locator(".status-label")).to_have_text("Conectando…")
+        expect(page.locator(".status-badge")).not_to_have_attribute("title", re.compile("ms"))
         fake.status["running"] = False
         fake.sockets[-1].send(json.dumps({"type": "status", "data": fake.status}))
-        expect(page.locator(".status-label")).to_have_text("Detenido")
+        expect(page.locator(".status-label")).to_have_text("Apagado")
         page.evaluate("window.__qaSockets[0].dispatchEvent(new Event('error'))")
-        expect(page.locator(".status-label")).to_have_text("Reconectando GUI…")
+        expect(page.locator(".status-label")).to_have_text("Reconectando…")
         fake.sockets[-1].close(code=1011, reason="QA error then close")
         expect(page.get_by_role("log")).to_contain_text("QA esperando init")
         assert len(fake.sockets) == 2
@@ -410,9 +466,12 @@ def run():
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(url)
             expect(page.get_by_role("tab", name="Servidor", exact=True)).to_be_visible()
-            expect(page.locator(".controls-context")).to_contain_text("2 jugadores")
-            page.wait_for_function("['ready','fallback','reduced'].includes(document.querySelector('.app-shell').dataset.glass)")
-            results["glass"] = page.locator(".app-shell").get_attribute("data-glass")
+            expect(page.locator(".status-players")).to_contain_text("2 jugadores")
+            expect(page.locator(".status-players")).to_contain_text("Alex, Steve")
+            expect(page.locator(".status-backup")).to_contain_text("19:00")
+            # Sin foto el fondo es liso y no se carga el motor de vidrio.
+            expect(page.locator(".app-shell")).to_have_attribute("data-photo", "false")
+            expect(page.locator(".glass-stage")).to_have_count(0)
             page.evaluate("document.fonts.ready")
             assert page.evaluate("document.fonts.check('14px Inter') && document.fonts.check('12px \\\"JetBrains Mono\\\"')")
             screenshot(page, "desktop-dark.png")
@@ -424,12 +483,12 @@ def run():
             assert page.locator(".status-badge").count() == 1
             expect(page.get_by_role("button", name="Configuración", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="Apariencia", exact=True)).to_have_count(0)
-            expect(page.get_by_role("button", name="Iniciar", exact=True)).to_be_disabled()
+            expect(page.get_by_role("button", name="Iniciar", exact=True)).to_have_count(0)
             fake.status.update(running=False, players=[], player_count=0)
             fake.sockets[-1].send(json.dumps({"type": "status", "data": fake.status}))
             expect(page.get_by_role("button", name="Iniciar", exact=True)).to_be_enabled()
-            expect(page.locator(".control-start")).to_have_css("background-color", "rgb(183, 243, 250)")
-            expect(page.get_by_role("button", name="Detener", exact=True)).to_be_disabled()
+            expect(page.locator(".controls-actions .primary")).to_have_text("Iniciar")
+            expect(page.get_by_role("button", name="Detener", exact=True)).to_have_count(0)
             screenshot(page, "server-stopped.png")
             fake.status.update(running=True, players=["Alex", "Steve"], player_count=2)
             fake.sockets[-1].send(json.dumps({"type": "status", "data": fake.status}))
@@ -441,12 +500,12 @@ def run():
             results["quick_backup_menus_keyboard_focus_disabled_no_accidental_actions"] = "passed"
 
             # Consola conserva su entrada e historial al navegar.
-            page.get_by_role("textbox", name="Enviar", exact=True).fill("list")
+            page.get_by_role("textbox", name="Comando", exact=True).fill("list")
             page.get_by_role("tab", name="Jugadores", exact=True).click()
-            expect(page.get_by_text("Jugadores Conocidos", exact=True)).to_be_visible()
+            expect(page.locator("#players-panel").get_by_role("cell", name="Alex", exact=True)).to_be_visible()
             screenshot(page, "players.png")
             page.get_by_role("tab", name="Backups", exact=True).click()
-            expect(page.get_by_text("Historial de Backups", exact=True)).to_be_visible()
+            expect(page.locator("#backups-panel tbody tr")).to_have_count(3)
             screenshot(page, "backups.png")
             page.get_by_role("tab", name="Addons", exact=True).click()
             expect(page.get_by_text("Compartido BP", exact=True)).to_be_visible()
@@ -459,15 +518,15 @@ def run():
             expect(page.get_by_text("Compartido Res", exact=True)).to_be_visible()
             expect(page.get_by_text("Beta BP", exact=True)).not_to_be_visible()
             page.get_by_role("tab", name="Servidor", exact=True).click()
-            expect(page.get_by_role("textbox", name="Enviar", exact=True)).to_have_value("list")
+            expect(page.get_by_role("textbox", name="Comando", exact=True)).to_have_value("list")
             page.get_by_role("tab", name="Addons", exact=True).click()
             expect(page.get_by_role("combobox", name="Mundo", exact=True)).to_have_text("Beta")
             expect(page.get_by_role("combobox", name="Tipo", exact=True)).to_have_text("Recursos")
             page.get_by_role("tab", name="Servidor", exact=True).click()
             page.get_by_role("button", name="Enviar", exact=True).click()
             assert any(item["path"] == "/api/command" for item in fake.mutations)
-            page.get_by_role("textbox", name="Enviar", exact=True).press("ArrowUp")
-            expect(page.get_by_role("textbox", name="Enviar", exact=True)).to_have_value("list")
+            page.get_by_role("textbox", name="Comando", exact=True).press("ArrowUp")
+            expect(page.get_by_role("textbox", name="Comando", exact=True)).to_have_value("list")
             page.get_by_role("button", name="Errores", exact=True).click()
             expect(page.get_by_role("log")).to_contain_text("Aviso de prueba")
             expect(page.get_by_role("log")).not_to_contain_text("Player connected")
@@ -484,17 +543,17 @@ def run():
             expect(page.get_by_role("dialog", name="¿Reiniciar el servidor?", exact=True)).to_be_visible()
             page.get_by_role("button", name="Cancelar", exact=True).click()
             assert len(fake.mutations) == before
-            for action, title in [("Configuración", "Configuración del Servidor"), ("Programación", "Programación"),
-                                  ("Actualización BDS", "Actualizador de BDS (Descarga Oficial de Mojang)")]:
+            for action, title in [("Configuración", "Configuración del servidor"), ("Programación", "Programación"),
+                                  ("Actualización BDS", "Actualizar BDS")]:
                 if action == "Configuración":
                     page.get_by_role("button", name=action, exact=True).click()
                 else:
                     page.get_by_role("button", name="Más acciones", exact=True).click()
                     page.get_by_role("menuitem", name=action, exact=True).click()
-                expect(page.get_by_role("dialog")).to_be_visible()
+                expect(page.get_by_role("dialog", name=title, exact=True)).to_be_visible()
                 assert page.get_by_role("dialog").evaluate("el => el.scrollWidth <= el.clientWidth")
                 screenshot(page, f"modal-{action.split()[0]}.png")
-                page.get_by_role("button", name="Cerrar", exact=True).click()
+                page.get_by_role("button", name="Cerrar", exact=True).first.click()
                 expect(page.get_by_role("button", name="Configuración" if action == "Configuración" else "Más acciones", exact=True)).to_be_focused()
             results["confirmations_modals"] = "passed"
             page.get_by_role("button", name="Más acciones", exact=True).click()
@@ -509,14 +568,24 @@ def run():
             open_appearance(page)
             page.keyboard.press("Shift+Tab")
             expect(page.get_by_role("button", name="Listo", exact=True)).to_be_focused()
+            # Sin foto no se ofrecen ajustes que no harían nada.
+            expect(page.get_by_role("slider")).to_have_count(0)
             screenshot(page, "appearance.png")
+            upload_wallpaper(page)
+            expect(page.get_by_text("Fondo guardado en este navegador.", exact=True)).to_be_visible()
+            page.wait_for_function("['ready','fallback'].includes(document.querySelector('.app-shell').dataset.glass)")
+            results["glass"] = page.locator(".app-shell").get_attribute("data-glass")
             for transparency in [0, 80, 100]:
                 range_value(page, "Transparencia del vidrio", transparency)
-                assert page.locator(".appearance-dialog h2").evaluate("el => getComputedStyle(el).opacity") == "1"
+                assert page.get_by_role("dialog").locator("h2").evaluate("el => getComputedStyle(el).opacity") == "1"
             for name, key, value in [("Zoom", "zoom", 25), ("Zoom", "zoom", 180),
                                      ("Encuadre horizontal", "x", 0), ("Encuadre vertical", "y", 100),
                                      ("Oscurecimiento", "darkShade", 0)]:
                 range_value(page, name, value, key)
+            page.get_by_role("button", name="Listo", exact=True).click()
+            results["contrast_dark_photo"] = check_text_contrast(page)
+            screenshot(page, "desktop-dark-photo.png")
+            open_appearance(page)
             # Cambiar efectos y tema con el combobox real, por teclado.
             page.get_by_role("combobox", name="Efectos", exact=True).focus()
             page.keyboard.press("End"); page.keyboard.press("Enter")
@@ -526,23 +595,17 @@ def run():
             page.wait_for_function("document.documentElement.dataset.theme === 'light'")
             screenshot(page, "appearance-light.png")
             page.get_by_role("button", name="Listo", exact=True).click()
-            screenshot(page, "desktop-light.png")
+            results["contrast_light_photo"] = check_text_contrast(page)
+            screenshot(page, "desktop-light-photo.png")
             page.reload()
             page.wait_for_function("document.documentElement.dataset.theme === 'light' && document.documentElement.dataset.effects === 'reduced'")
             results["themes_transparency_persistence"] = "passed"
 
-            # Subida real desde el input, IndexedDB, recarga y restablecimiento.
-            image = page.evaluate("""() => { const c=document.createElement('canvas'); c.width=1600; c.height=900;
-              const ctx=c.getContext('2d'), g=ctx.createLinearGradient(0,0,1600,900);
-              g.addColorStop(0,'#fdfdfd'); g.addColorStop(.5,'#91bcca'); g.addColorStop(1,'#132138');
-              ctx.fillStyle=g; ctx.fillRect(0,0,1600,900); return c.toDataURL('image/png').split(',')[1]; }""")
-            wallpaper = OUT / "wallpaper.png"
-            wallpaper.write_bytes(base64.b64decode(image))
+            # La foto subida arriba quedó en IndexedDB: recarga, validación y restablecimiento.
             open_appearance(page)
-            page.locator("#background-file").set_input_files(str(wallpaper))
-            expect(page.get_by_text("Fondo guardado en este navegador.", exact=True)).to_be_visible()
             expect(page.locator(".appearance-preview img")).to_be_visible()
-            page.get_by_role("button", name="Libre", exact=True).click()
+            page.get_by_role("combobox", name="Tratamiento del fondo", exact=True).click()
+            page.get_by_role("option", name="Libre", exact=True).click()
             page.get_by_role("button", name="Listo", exact=True).click()
             page.reload()
             open_appearance(page)
@@ -552,15 +615,17 @@ def run():
             expect(page.get_by_text("Elige una imagen JPEG, PNG o WebP.", exact=True)).to_be_visible()
             page.get_by_role("button", name="Restablecer fondo", exact=True).click()
             expect(page.locator(".appearance-preview img")).to_have_count(0)
+            expect(page.locator(".glass-stage")).to_have_count(0)
             page.get_by_role("button", name="Listo", exact=True).click()
+            screenshot(page, "desktop-light.png")
             results["wallpaper_upload_reload_reset_validation"] = "passed"
 
-            page.get_by_role("button", name="EN", exact=True).click()
+            switch_language(page, english=True)
             expect(page.get_by_role("tab", name="Server", exact=True)).to_be_visible()
             open_appearance(page, english=True)
-            expect(page.get_by_role("slider", name="Glass transparency", exact=True)).to_be_visible()
+            expect(page.get_by_role("combobox", name="Theme", exact=True)).to_be_visible()
             page.get_by_role("button", name="Done", exact=True).click()
-            page.get_by_role("button", name="ES", exact=True).click()
+            switch_language(page, english=False)
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.get_by_role("tab", name="Servidor", exact=True)).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -578,8 +643,14 @@ def run():
             expect(page.get_by_role("dialog").get_by_role("button", name="Cerrar", exact=True)).to_be_focused()
             page.keyboard.press("Escape")
             expect(page.get_by_role("button", name="Personalizar", exact=True)).to_be_focused()
-            page.set_viewport_size({"width": 320, "height": 720})
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            for width in [320, 390, 768, 905, 1024]:
+                page.set_viewport_size({"width": width, "height": 720})
+                for tab in ["Servidor", "Jugadores", "Backups", "Addons"]:
+                    page.get_by_role("tab", name=tab, exact=True).click()
+                    # El ancho del documento no delata un desborde dentro del área principal.
+                    assert page.evaluate("""() => { const m = document.querySelector('.main-content');
+                      return document.documentElement.scrollWidth <= innerWidth && m.scrollWidth <= m.clientWidth; }"""), (width, tab)
+            page.get_by_role("tab", name="Servidor", exact=True).click()
             results["i18n_mobile_keyboard"] = "passed"
 
             fake.setup_required = True
@@ -598,6 +669,8 @@ def run():
             reduced_page = reduced.new_page()
             reduced_page.on("pageerror", lambda error: errors.append(str(error)))
             reduced_page.goto(url)
+            open_appearance(reduced_page)
+            upload_wallpaper(reduced_page)
             reduced_page.wait_for_function("document.querySelector('.app-shell').dataset.glass === 'reduced'")
             assert reduced_page.locator(".glass-surface canvas").count() == 0
             results["system_reduced_motion"] = "passed"
@@ -610,7 +683,10 @@ def run():
             fallback_page = fallback.new_page()
             fallback_page.on("pageerror", lambda error: errors.append(str(error)))
             fallback_page.goto(url)
+            open_appearance(fallback_page)
+            upload_wallpaper(fallback_page)
             fallback_page.wait_for_function("document.querySelector('.app-shell').dataset.glass === 'fallback'")
+            fallback_page.get_by_role("button", name="Listo", exact=True).click()
             expect(fallback_page.get_by_role("tab", name="Servidor", exact=True)).to_be_visible()
             results["webgl_disabled_fallback"] = "passed"
             fallback_browser.close()
@@ -628,7 +704,7 @@ def run():
             quota_page.on("pageerror", lambda error: errors.append(str(error)))
             quota_page.goto(url)
             open_appearance(quota_page)
-            quota_page.locator("#background-file").set_input_files(str(wallpaper))
+            upload_wallpaper(quota_page)
             expect(quota_page.get_by_text("El fondo se aplicó, pero solo estará disponible durante esta sesión.", exact=True)).to_be_visible()
             expect(quota_page.locator(".appearance-preview img")).to_be_visible()
             results["storage_unavailable_session_warning"] = "passed"

@@ -1,12 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 
 // Modal base compartido: semantica de dialogo (role/aria-modal), cierre con
 // Escape, foco inicial en la tarjeta + restauracion al cerrar, trampa de Tab
 // y overscroll contenida. Se renderiza via portal a body para que ningún
-// stacking context ancestro (secciones z-10, transforms) lo tapen o desvien.
-// La animacion replica el patron spring que ya usaban los modales originales.
+// stacking context ancestro (el vidrio de la hoja, transforms) lo tape o desvie.
 
 // Pila de modales abiertos en este modulo: con modales apilados, Escape solo
 // cierra el superior. Antes cada instancia escuchaba el mismo keydown de
@@ -70,6 +69,7 @@ export default function Modal({ onClose, label, children, className = '' }) {
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
+        transition={{ duration: 0.12 }}
         onClick={() => onCloseRef.current()}
         className="modal-backdrop"
       />
@@ -80,10 +80,10 @@ export default function Modal({ onClose, label, children, className = '' }) {
         aria-label={label}
         tabIndex={-1}
         initial={{ opacity: 0, y: 6 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
+        animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: 6 }}
-        transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-        className={`dialog legacy-ui ${className}`}
+        transition={{ duration: 0.14 }}
+        className={`dialog ${className}`}
       >
         {children}
       </motion.div>

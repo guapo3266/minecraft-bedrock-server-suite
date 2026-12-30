@@ -1,17 +1,16 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { MotionConfig } from 'framer-motion';
 import { X, Check, TriangleAlert } from 'lucide-react';
 import GlassStage from './components/GlassStage';
 import Appearance from './components/Appearance';
-import Dock from './components/Dock';
-import { SECTIONS } from './navigation';
+import SectionTabs from './components/SectionTabs';
 import { useAppearance } from './hooks/useAppearance';
 import Navbar from './components/Navbar';
 import HardwareMeter from './components/HardwareMeter';
 import ConnectivityCard from './components/ConnectivityCard';
-import ControlsBar from './components/ControlsBar';
+import StatusStrip from './components/StatusStrip';
 import TerminalConsole from './components/TerminalConsole';
-import SidebarTabs from './components/SidebarTabs';
+import ManagementPanels from './components/ManagementPanels';
 import UpdateModal from './components/UpdateModal';
 import PropsModal from './components/PropsModal';
 import ScheduleModal from './components/ScheduleModal';
@@ -31,7 +30,7 @@ export default function App() {
   const [consoleExpanded, setConsoleExpanded] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [toast, setToast] = useState(null);
-  const headerRef = useRef(null), dockRef = useRef(null);
+  const sheetRef = useRef(null);
   const notify = useCallback((key, kind = 'success') => setToast({ key, kind, id: Date.now() }), []);
   const appearance = useAppearance(notify);
   useEffect(() => {
@@ -97,7 +96,7 @@ export default function App() {
 
   const makeLog = (text, type) => {
     logSeqRef.current += 1;
-    return { id: `client-${logSeqRef.current}`, time: new Date().toLocaleTimeString(), text, type };
+    return { id: `client-${logSeqRef.current}`, time: new Date().toTimeString().slice(0, 8), text, type };
   };
 
   // Tope de logs en el cliente: el backend recorta a 500 (max_log_history);
@@ -401,62 +400,61 @@ export default function App() {
   };
 
   const ready = setupInfo !== null && !setupInfo.required;
-  const section = SECTIONS.find(view => view.id === activeView) || SECTIONS[0];
+  const changeView = (view) => {
+    setActiveView(view);
+    setConsoleExpanded(false);
+    // Al abrir Backups la lista se pide de nuevo (una CLI u otra instalación
+    // también pudo cambiar la carpeta).
+    if (view === 'backups') fetchBackups();
+  };
 
   return <MotionConfig reducedMotion={appearance.effectiveEffects === 'reduced' ? 'always' : 'user'}>
-    <GlassStage settings={{ ...appearance.settings, effects: appearance.effectiveEffects }} imageUrl={appearance.url}
-      headerRef={headerRef} dockRef={dockRef} onStatus={setGlassStatus} layoutKey={ready} />
-    <div className="app-shell" data-glass={glassStatus}>
+    {appearance.url && <GlassStage settings={{ ...appearance.settings, effects: appearance.effectiveEffects }} imageUrl={appearance.url}
+      sheetRef={sheetRef} onStatus={setGlassStatus} />}
+    <div className="app-shell" data-photo={Boolean(appearance.url)} data-glass={glassStatus}>
       <a href="#main" className="skip-link">{t('skipContent')}</a>
-      <Navbar headerRef={headerRef} status={status} showServerActions={ready} latency={latency} connectionState={connectionState}
-        onOpenUpdate={handleOpenUpdate} onOpenProps={handleOpenProps} onOpenSchedule={handleOpenSchedule}
-        onOpenAppearance={() => setAppearanceOpen(true)} onOpenAbout={() => setAboutOpen(true)}
-        onOpenSuiteUpdate={() => suiteUpdate.setOpen(true)} suiteUpdateAvailable={!!suiteUpdate.info?.has_update}
-        appearanceTipEnabled={ready && !appearanceOpen && !aboutOpen && !suiteUpdate.open && !isUpdateModalOpen && !isPropsModalOpen && !isScheduleModalOpen} />
-      <main id="main" className={`main-content ${ready ? activeView === 'server' ? 'server-content' : '' : 'setup-content'}`} tabIndex={-1}>
-        {setupInfo === null ? <div className="panel loading-panel">
-          <div className="loading-state" role="status"><span className="loading-spinner" aria-hidden="true" />{t('loading')}</div>
-          {setupFetchError && <div className="notice error" role="alert">
-            <TriangleAlert size={18} /><span>{t('setupNetError')}</span>
-            <button type="button" className="button" onClick={() => setSetupAttempt(value => value + 1)}>{t('retry')}</button>
-          </div>}
-        </div> : setupInfo.required ? <SetupWizard bdsInstalled={!!setupInfo.bds_installed} logs={logs}
-          onDone={() => setSetupAttempt(value => value + 1)} /> : <>
-          {activeView !== 'server' && <div className="section-heading">
-            <div><span className="eyebrow">Minecraft Bedrock <span className="eyebrow-separator">/</span>{t('localManagement')}</span>
-              <h1>{t(section.label)}</h1><p>{t(section.subtitle)}</p></div>
-            {status.running && <span className="player-count">{t('connectedPlayers', { count: status.player_count })}</span>}
-          </div>}
-          {/* Mantener la consola montada conserva entrada, filtros e historial al navegar. */}
-          <div id="server-panel" role="tabpanel" aria-labelledby="server-tab" hidden={activeView !== 'server'} className={`server-view ${consoleExpanded ? 'console-expanded' : ''}`}>
-            <ControlsBar status={status} onAction={handleAction} />
-            <div className="server-console-grid">
-              <TerminalConsole logs={logs} onSendCommand={handleSendCommand} onClearLogs={() => setLogs([])} isRunning={status.running}
-                expanded={consoleExpanded} onToggleExpand={() => setConsoleExpanded(value => !value)} />
-              <aside className="server-insights" aria-label={t('serverDetails')}>
-                <HardwareMeter hardware={status.hardware} running={status.running} version={status.installed_version} />
-                <ConnectivityCard connectivity={connectivity} running={status.running} onRefresh={() => fetchConnectivity(true)} />
-              </aside>
+      <div className="app-sheet" ref={sheetRef}>
+        <Navbar showServerActions={ready} onOpenUpdate={handleOpenUpdate} onOpenProps={handleOpenProps} onOpenSchedule={handleOpenSchedule}
+          onOpenAppearance={() => setAppearanceOpen(true)} onOpenAbout={() => setAboutOpen(true)}
+          onOpenSuiteUpdate={() => suiteUpdate.setOpen(true)} suiteUpdateAvailable={!!suiteUpdate.info?.has_update}
+          appearanceTipEnabled={ready && !appearanceOpen && !aboutOpen && !suiteUpdate.open && !isUpdateModalOpen && !isPropsModalOpen && !isScheduleModalOpen}>
+          {ready && <SectionTabs active={activeView} onChange={changeView} counts={{ players: status.player_count, backups: backups.length }} />}
+        </Navbar>
+        <main id="main" className="main-content" tabIndex={-1}>
+          {setupInfo === null ? <div className="loading-panel">
+            <div className="loading-state" role="status"><span className="loading-spinner" aria-hidden="true" />{t('loading')}</div>
+            {setupFetchError && <div className="notice error" role="alert">
+              <TriangleAlert size={18} /><span>{t('setupNetError')}</span>
+              <button type="button" className="button primary" onClick={() => setSetupAttempt(value => value + 1)}>{t('retry')}</button>
+            </div>}
+          </div> : setupInfo.required ? <SetupWizard bdsInstalled={!!setupInfo.bds_installed} logs={logs}
+            onDone={() => setSetupAttempt(value => value + 1)} /> : <>
+            {!consoleExpanded && <StatusStrip status={status} connectionState={connectionState} latency={latency} backups={backups} onAction={handleAction}
+              compact={activeView !== 'server'} />}
+            {/* Mantener la consola montada conserva entrada, filtros e historial al navegar. */}
+            <div id="server-panel" role="tabpanel" aria-labelledby="server-tab" hidden={activeView !== 'server'}
+              className={`section-panel ${consoleExpanded ? 'console-expanded' : ''}`}>
+              <div className="workspace">
+                <TerminalConsole logs={logs} onSendCommand={handleSendCommand} onClearLogs={() => setLogs([])} isRunning={status.running}
+                  expanded={consoleExpanded} onToggleExpand={() => setConsoleExpanded(value => !value)} />
+                <aside className="side-column" aria-label={t('serverDetails')}>
+                  <HardwareMeter hardware={status.hardware} running={status.running} version={status.installed_version} />
+                  <ConnectivityCard connectivity={connectivity} onRefresh={() => fetchConnectivity(true)} />
+                </aside>
+              </div>
             </div>
-          </div>
-          <SidebarTabs activeTab={activeView} showTabs={false} players={status.players} playersData={playersData}
-            backups={backups} onRefreshBackups={fetchBackups} onRefreshPlayers={fetchPlayers} isRunning={status.running} />
-        </>}
-      </main>
-      <Dock dockRef={dockRef} hidden={!ready} active={activeView} onChange={view => {
-        setActiveView(view);
-        setConsoleExpanded(false);
-        // Al abrir Backups la lista se pide de nuevo (una CLI u otra instalación
-        // también pudo cambiar la carpeta).
-        if (view === 'backups') fetchBackups();
-      }} players={status.player_count} backups={backups.length} />
+            <ManagementPanels active={activeView} players={status.players} playersData={playersData}
+              backups={backups} onRefreshBackups={fetchBackups} onRefreshPlayers={fetchPlayers} isRunning={status.running} />
+          </>}
+        </main>
+      </div>
     </div>
     <Appearance open={appearanceOpen} onClose={() => setAppearanceOpen(false)} appearance={appearance} glassStatus={glassStatus} />
     {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
     {suiteUpdate.open && <SuiteUpdateModal update={suiteUpdate} running={status.running} playerCount={status.player_count} />}
     {toast && <div className={`toast ${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
       {toast.kind === 'error' ? <TriangleAlert size={18} /> : <Check size={18} />}<span>{t(toast.key)}</span>
-      <button type="button" aria-label={t('closeMessage')} onClick={() => setToast(null)}><X size={16} /></button>
+      <button type="button" className="button quiet icon-button" aria-label={t('closeMessage')} onClick={() => setToast(null)}><X size={16} /></button>
     </div>}
     <UpdateModal isOpen={isUpdateModalOpen} onClose={() => setIsUpdateModalOpen(false)} updateInfo={updateInfo}
       onConfirmUpdate={handleConfirmUpdate} onRollback={handleRollback} isUpdating={isUpdating || !!status.update_in_progress} />

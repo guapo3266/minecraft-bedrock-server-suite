@@ -1,10 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEFAULTS, normalizeSettings, readSettings, resetBackground } from '../src/appearance/settings.js';
 import { IMAGE_LIMITS, validateDimensions, validateImageFile } from '../src/appearance/imageStorage.js';
 import { imageDimensions } from '../src/appearance/imageDimensions.js';
 import { imageLayout } from '../src/appearance/imageLayout.js';
 import { SAMPLE, compactPixels } from '../src/appearance/readabilitySamples.js';
-import { contrast, protectionOpacity } from '../src/appearance/readability.js';
+import { SHEET, contrast, protectionOpacity } from '../src/appearance/readability.js';
 
 describe('preferencias de apariencia', () => {
   it('la transparencia inicial es 100 % sin desactivar lectura protegida', () => {
@@ -102,17 +103,42 @@ describe('lectura protegida: no suavizar píxeles extremos hasta ocultarlos', ()
     expect(contrast([0, 0, 0], [255, 255, 255])).toBe(21);
     expect(contrast([40, 60, 80], [100, 160, 220])).toBe(contrast([100, 160, 220], [40, 60, 80]));
   });
+  // Los colores se leen de index.css: cambiar un token sin comprobar el
+  // contraste, o sin actualizar SHEET, rompe estas pruebas.
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+  const tokens = theme => css.match(new RegExp(`\\[data-theme='${theme}'\\] \\{([^}]*)\\}`))[1];
+  const token = (theme, name) => tokens(theme).match(new RegExp(`--${name}: ([^;]+);`))[1].trim();
+  const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const TEXTS = ['text', 'muted', 'acc', 'green', 'red', 'amber'];
+  const over = (bg, { value, alpha }) => bg.map(v => v * (1 - alpha) + value * alpha);
+
+  it.each(['dark', 'light'])('SHEET coincide con los tokens del tema %s', theme => {
+    const { rgb: sheet, max, hover } = SHEET[theme];
+    expect(token(theme, 'sheet-rgb').split(',').map(Number)).toEqual(sheet);
+    expect(Number(token(theme, 'reading-ceiling'))).toBe(max);
+    const fill = token(theme, 'hover');
+    expect(rgb(fill)).toEqual([hover.value, hover.value, hover.value]);
+    expect(parseInt(fill.slice(7), 16) / 255).toBe(hover.alpha);
+  });
+  it.each(['dark', 'light'])('sin foto todos los textos del tema %s superan 4.5:1', theme => {
+    for (const surface of ['bg', 'pop']) for (const name of TEXTS) {
+      const bg = rgb(token(theme, surface)), fg = rgb(token(theme, name));
+      expect(contrast(fg, bg), `${name} sobre ${surface}`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(fg, over(bg, SHEET[theme].hover)), `${name} sobre relleno en ${surface}`).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(rgb(token(theme, 'primary-fg')), rgb(token(theme, 'primary')))).toBeGreaterThanOrEqual(4.5);
+  });
   it('fondo blanco en oscuro y fondo negro en claro mantienen 4.5:1', () => {
-    const themes = [
-      { dark: true, pixel: [255,255,255], foregrounds: ['f7f7f7','e0e0e0','d0d0d0','b7f3fa','b1f5ce','ffd0d4','ffe8bf'] },
-      { dark: false, pixel: [0,0,0], foregrounds: ['171717','303030','3d3d3d','064d60','064b31','851c2d','604013'] }
-    ];
-    for (const { dark, pixel, foregrounds: hexes } of themes) {
-      const foregrounds = hexes.map(hex => [0,2,4].map(i => parseInt(hex.slice(i, i + 2), 16)));
-      const alpha = protectionOpacity(pixel, foregrounds, dark);
-      expect(alpha).toBeGreaterThanOrEqual(.1); expect(alpha).toBeLessThanOrEqual(dark ? .75 : .85);
-      const bg = pixel.map(value => (value * (1 - alpha) + (dark ? 20 : 255) * alpha) * .94 + 255 * .06);
-      foregrounds.forEach(foreground => expect(contrast(foreground, bg)).toBeGreaterThanOrEqual(4.5));
+    for (const [theme, pixel] of [['dark', [255, 255, 255]], ['light', [0, 0, 0]]]) {
+      const { rgb: sheet, max, hover } = SHEET[theme];
+      const foregrounds = TEXTS.map(name => rgb(token(theme, name)));
+      const alpha = protectionOpacity(pixel, foregrounds, theme === 'dark');
+      expect(alpha).toBeGreaterThanOrEqual(.1); expect(alpha).toBeLessThanOrEqual(max);
+      const bg = pixel.map((value, i) => value * (1 - alpha) + sheet[i] * alpha);
+      for (const fg of foregrounds) {
+        expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(fg, over(bg, hover))).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 });

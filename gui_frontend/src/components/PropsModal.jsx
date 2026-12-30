@@ -1,16 +1,9 @@
-import React, { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { X, Save, TriangleAlert, Server as ServerMotionIcon, CircleCheck as FilledCheckedIcon } from 'lucide-react';
-import SpotlightCard from './reactbits/SpotlightCard';
-import TiltCard from './hover/TiltCard';
-import ShinyText from './reactbits/ShinyText';
-import Magnet from './reactbits/Magnet';
+import { useState, useEffect } from 'react';
 import Modal from './Modal';
 import GlassSelect from './GlassSelect';
+import { DialogHeading, Feedback, Switch } from './DialogParts';
 import { useI18n } from '../i18n.jsx';
 import { FIELDS } from '../propsFields';
-
-const inputClass = 'settings-input';
 
 export default function PropsModal({ isOpen, onClose, fields, serverRunning, onSaved = () => {} }) {
   const { t } = useI18n();
@@ -41,7 +34,7 @@ export default function PropsModal({ isOpen, onClose, fields, serverRunning, onS
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setResult({ ok: true, message: t('propsSaved') });
-        // El puerto de "Cómo invitar" sale de server.properties (2026-10-21).
+        // El puerto de "Conexión" sale de server.properties (2026-10-21).
         onSaved();
       } else {
         setResult({ ok: false, message: data.detail || res.statusText });
@@ -53,138 +46,27 @@ export default function PropsModal({ isOpen, onClose, fields, serverRunning, onS
     }
   };
 
-  return (
-    <Modal onClose={onClose} label={t('propsTitle')} className="max-w-lg border-cyan-500/40 flex max-h-[85vh] flex-col">
-          {/* Header */}
-          <div className="flex items-center justify-between border-b border-white/10 pb-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20 border border-cyan-500/40 shadow-[0_0_20px_rgba(6,182,212,0.3)]">
-                <ServerMotionIcon className="h-5 w-5 text-cyan-400" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-white">{t('propsTitle')}</h2>
-                <p className="text-xs text-slate-400">{t('propsSubtitle')}</p>
-              </div>
-            </div>
-            <button
-              onClick={onClose}
-              aria-label={t('close')}
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+  const control = (field) => {
+    const id = `props-${field.key}`, value = values[field.key];
+    if (field.type === 'bool') return <Switch id={id} on={value === 'true'} onChange={(on) => setValue(field.key, String(on))} />;
+    if (field.type === 'select') return <GlassSelect id={id} label={t(field.label)} value={value || ''}
+      onChange={(next) => setValue(field.key, next)} options={field.options.map(option => ({ id: option, label: option }))} />;
+    return <input id={id} type={field.type === 'number' ? 'number' : 'text'} autoComplete="off" min={field.min} max={field.max}
+      value={value || ''} onChange={(e) => setValue(field.key, e.target.value)} className="settings-input" />;
+  };
 
-          {/* Body: campos dentro de SpotlightCard/TiltCard (idioma visual del proyecto) */}
-          <div className="my-4 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1">
-            <TiltCard>
-              <SpotlightCard spotlightColor="rgba(6, 182, 212, 0.12)">
-                <div className="grid grid-cols-1 gap-3">
-                  {FIELDS.map((f) => (
-                    <div key={f.key} className="settings-field">
-                      <label
-                        htmlFor={`props-${f.key}`}
-                        className="w-1/2 text-xs font-semibold uppercase tracking-wide text-slate-400"
-                      >
-                        {t(f.label)}
-                      </label>
-                      {f.type === 'bool' ? (
-                        <button
-                          type="button"
-                          id={`props-${f.key}`}
-                          role="switch"
-                          aria-checked={values[f.key] === 'true'}
-                          onClick={() => setValue(f.key, values[f.key] === 'true' ? 'false' : 'true')}
-                          className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-300 ${
-                            values[f.key] === 'true'
-                              ? 'bg-emerald-500/80 shadow-[0_0_10px_rgba(16,185,129,0.5)]'
-                              : 'bg-slate-700'
-                          }`}
-                        >
-                          <motion.span
-                            layout
-                            transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow ${
-                              values[f.key] === 'true' ? 'left-[22px]' : 'left-0.5'
-                            }`}
-                          />
-                        </button>
-                      ) : f.type === 'select' ? (
-                        <GlassSelect
-                          id={`props-${f.key}`}
-                          label={t(f.label)}
-                          value={values[f.key] || ''}
-                          onChange={value => setValue(f.key, value)}
-                          options={f.options.map(value => ({ id: value, label: value }))}
-                        />
-                      ) : (
-                        <input
-                          id={`props-${f.key}`}
-                          type={f.type === 'number' ? 'number' : 'text'} autoComplete="off"
-                          min={f.min}
-                          max={f.max}
-                          value={values[f.key] || ''}
-                          onChange={(e) => setValue(f.key, e.target.value)}
-                          className={inputClass}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </SpotlightCard>
-            </TiltCard>
-
-            {/* Resultado del guardado */}
-            {result && (
-              <div
-                aria-live="polite"
-                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  result.ok
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                }`}
-              >
-                {result.ok ? (
-                  <FilledCheckedIcon size={18} className="text-emerald-400" />
-                ) : (
-                  <TriangleAlert className="h-4 w-4 shrink-0" />
-                )}
-                <span className="break-all">{result.message}</span>
-              </div>
-            )}
-
-            {/* Aviso de reinicio (mismo patron que el aviso amber de UpdateModal) */}
-            {serverRunning && (
-              <TiltCard>
-                <SpotlightCard spotlightColor="rgba(245, 158, 11, 0.18)">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
-                    <TriangleAlert className="h-4 w-4 shrink-0" />
-                    <span>{t('propsRestartNotice')}</span>
-                  </div>
-                </SpotlightCard>
-              </TiltCard>
-            )}
-          </div>
-
-          {/* Footer Actions (mismo patron que UpdateModal) */}
-          <div className="flex justify-end gap-3 border-t border-white/10 pt-4">
-            <button
-              onClick={onClose}
-              className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-xs font-bold text-slate-300 transition duration-200 hover:border-white/25 hover:bg-white/15 hover:text-white active:scale-95 active:bg-white/25"
-            >
-              {t('cancel')}
-            </button>
-            <Magnet>
-              <button
-                onClick={handleSave}
-                disabled={saving}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 px-5 py-2 text-xs font-bold text-black shadow-[0_0_20px_rgba(6,182,212,0.4)] hover:brightness-110 disabled:opacity-50"
-              >
-                <Save className="h-4 w-4 text-black" />
-                <ShinyText text={saving ? t('saving') : t('save')} />
-              </button>
-            </Magnet>
-          </div>
-    </Modal>
-  );
+  return <Modal onClose={onClose} label={t('propsTitle')}>
+    <DialogHeading title={t('propsTitle')} onClose={onClose} />
+    <div className="dialog-body">
+      {FIELDS.map((field) => <div key={field.key} className="settings-field">
+        <label htmlFor={`props-${field.key}`}>{t(field.label)}</label>{control(field)}
+      </div>)}
+      {serverRunning && <p className="dialog-note">{t('propsRestartNotice')}</p>}
+      <Feedback result={result} className="dialog-note" />
+    </div>
+    <div className="dialog-actions">
+      <button type="button" className="button" onClick={onClose}>{t('cancel')}</button>
+      <button type="button" className="button primary" onClick={handleSave} disabled={saving}>{t(saving ? 'saving' : 'save')}</button>
+    </div>
+  </Modal>;
 }

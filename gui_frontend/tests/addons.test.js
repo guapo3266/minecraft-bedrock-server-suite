@@ -260,7 +260,7 @@ describe('regresiones de filtros y dependencias por mundo', () => {
 });
 
 // Fixture generado con el analizador real (tests/fixtures/addons_tipo_cruzado.json,
-// compartido con tests/test_revision_2026-10-21.py): un pack de comportamiento
+// compartido con tests/test_addon_inventory.py): un pack de comportamiento
 // listado en world_resource_packs.json.
 const tipoCruzado = JSON.parse(readFileSync(join(RAIZ, 'tests', 'fixtures', 'addons_tipo_cruzado.json'), 'utf8'));
 
